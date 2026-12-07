@@ -71,6 +71,10 @@ async function rig(t) {
     if ((body.input === 'Reply with OK.' || body.messages?.at(-1)?.content === 'Reply with OK.')) {
       res.end(JSON.stringify(body.messages ? {choices:[{message:{content:'OK'}}]} : {object:'response',status:'completed',output_text:'OK'})); return;
     }
+    if (r.answerHook) {
+      const text = await r.answerHook(JSON.parse(body.input ?? body.messages.at(-1).content));
+      res.end(JSON.stringify(body.messages ? {choices:[{message:{content:text}}]} : {object:'response',status:'completed',output_text:text})); return;
+    }
     if (req.url === '/v1/responses') {
       const input = JSON.parse(body.input);
       const ref = '[p.' + input.evidence[0].page + ']';
@@ -138,6 +142,82 @@ test('retrieves current and relevant pages without uploading arbitrary text; foc
   const matches = chooseSources(many, 'targetToken hypothesis method', 1, '');
   assert.ok(matches[0].excerpt.includes('targetToken'));
   assert.ok(matches.length <= 4 && matches.every(s => s.excerpt.length <= 2402));
+  const long=Array.from({length:100},(_,i)=>({page:i+1,text:'Fixture content on logical page '+(i+1)+'. '+ 'Appendix row. '.repeat(255)}));
+  assert.deepEqual(chooseSources(long,'这张图是什么意思？',50,'').map(r=>r.page),[50]);
+});
+
+test('document scope waits for the full index, includes unread pages and never sends other papers or broadens a quote', async t => {
+  const r = await rig(t), q = {question:'总结整篇论文。',page:1,scope:'document',expectedPages:3};
+  await r.settings({baseUrl:r.provider,model:'reader'});
+  await json(r.base,'/api/papers/text','POST',{filename:'other.txt',text:'OTHER_LIBRARY_SENTINEL'});
+  await r.addText([{page:1,text:'First page'}]);
+  let out = await r.chat(q);
+  assert.equal(out.data.code,'INDEX_INCOMPLETE'); assert.equal(r.calls.length,0);
+  await r.addText([{page:2,text:''},{page:3,text:'The never-visited final result is 972.'}]);
+  r.answerHook = ({evidence}) => evidence.at(-1).excerpt + ' [p.'+evidence.at(-1).page+']';
+  out = await r.chat(q);
+  assert.equal(out.status,200); assert.match(out.data.answer,/972.*\[p\.3\]/);
+  assert.deepEqual(out.data.coverage,{mode:'full',totalPages:3,indexedPages:3,readablePages:2,sourcePages:2,requests:1});
+  assert.deepEqual(out.data.messages.at(-1).coverage,out.data.coverage);
+  const posted = JSON.parse(r.calls[0].body.messages.at(-1).content);
+  assert.deepEqual(posted.evidence,out.data.sources); assert.equal(posted.readingPage,1);
+  assert.equal(posted.coverage.mode,'full'); assert.ok(!JSON.stringify(r.calls).includes('OTHER_LIBRARY_SENTINEL'));
+  out = await r.chat({...q,scope:'thorough',quote:'First',question:'Translate it.'});
+  assert.deepEqual(JSON.parse(r.calls[1].body.messages.at(-1).content),{question:'Translate it.',evidence:[{page:1,excerpt:'First'}]});
+  const longQuote='原文'.repeat(5000);
+  out = await r.chat({...q,scope:'thorough',quote:longQuote});
+  assert.equal(out.status,200);assert.deepEqual(JSON.parse(r.calls[2].body.messages.at(-1).content),{question:q.question,evidence:[{page:1,excerpt:longQuote}]});
+  assert.equal((await r.chat({...q,quote:longQuote+'字'})).data.code,'FIELD_TOO_LONG');assert.equal(r.calls.length,3);
+  out = await r.chat({...q,question:'Compare pages 1 and 5'});
+  assert.equal(out.data.code,'NO_PAGE_TEXT');assert.match(out.data.error,/第 5 页/);assert.equal(r.calls.length,3);
+});
+
+test('confirmed multi-pass reading covers a long imported text without gaps; synthesized citations refer to verified original quotes', async t => {
+  const r = await rig(t);
+  await r.settings({baseUrl:r.provider,model:'reader',apiStyle:'responses'});
+  const source = Array.from({length:13},(_,i)=>'Page '+(i+1)+' seed. '+(i%2?'evidence章 ':'Results 🦋 ').repeat(700));
+  source[11]+=' FINAL_VALUE=972';
+  const imported = await json(r.base,'/api/papers/text','POST',{filename:'synthetic.txt',text:source.join('\f')});
+  assert.equal(imported.status,201);
+  const chat = data => json(r.base,'/api/papers/'+imported.data.paper.id+'/chat','POST',data);
+  const q = {question:'Compare the results across the whole paper.',page:1,scope:'thorough'};
+  let response = await chat(q); assert.equal(response.status,409); assert.equal(response.data.code,'CONFIRM_FULL_READ');
+  const expected = response.data.requests; assert.ok(expected>=3&&expected<=11); assert.equal(r.calls.length,0);
+  assert.equal((await chat({...q,confirmRequests:1})).data.code,'CONFIRM_FULL_READ'); assert.equal(r.calls.length,0);
+  const parts = new Map(); let stage = 0;
+  r.answerHook = input => {
+    if (input.section) {
+      assert.equal(input.section,++stage);
+      for (const r of input.evidence) parts.set(r.page,(parts.get(r.page)||'')+r.excerpt);
+      const selected = input.evidence.find(r=>r.excerpt.includes('FINAL_VALUE=972'));
+      const r = selected || input.evidence[0], quote = selected ? 'FINAL_VALUE=972' : r.excerpt.slice(0,30);
+      return JSON.stringify([{page:r.page,quote,note:'Relevant source.'},{page:2000,quote:'not actually seen',note:'invalid'}]);
+    }
+    const found = input.evidence.find(r=>r.excerpt==='FINAL_VALUE=972');
+    assert.equal(input.coverage.mode,'thorough'); assert.equal(found.page,12);
+    assert.ok(!JSON.stringify(input).includes('not actually seen'));
+    return 'The final value was 972 [p.12]; unknown [p.2000].';
+  };
+  response = await chat({...q,confirmRequests:expected});
+  assert.equal(response.status,200);
+  assert.equal(r.calls.length,expected); assert.equal(stage,expected-1);
+  for (let i=0;i<source.length;i++) assert.equal(parts.get(i+1),source[i]);
+  assert.deepEqual([...parts.keys()],source.map((_,i)=>i+1));
+  assert.equal(response.data.coverage.sourcePages,13);
+  assert.ok(response.data.sources.some(r=>r.page===12&&r.excerpt==='FINAL_VALUE=972'));
+  assert.ok(response.data.sources.every(r=>source[r.page-1].includes(r.excerpt)));
+  assert.match(response.data.answer,/972 \[p\.12\]/); assert.ok(!response.data.answer.includes('[p.2000]'));
+});
+
+test('failure of a reading section does not silently synthesize from a partial document or save answers', async t => {
+  const r = await rig(t); await r.settings({baseUrl:r.provider,model:'reader'});
+  await r.addText([{page:1,text:'more than one chunk. '.repeat(3200)}]);
+  const question={question:'Read all pages',scope:'thorough',expectedPages:1};
+  const count=(await r.chat(question)).data.requests;
+  r.answerHook = input=>input.section===1?'[{"page":1,"quote":"more than one chunk.","note":"fixture"}]':'not valid model notes';
+  const failed=await r.chat({...question,confirmRequests:count});
+  assert.equal(failed.status,502); assert.equal(failed.data.code,'READ_SECTION_FAILED');
+  assert.match(failed.data.error,/2\//); assert.equal(r.calls.length,2); assert.deepEqual((await r.state()).data.messages,[]);
 });
 
 test('settings are local until a question; protected key is never returned, boundary and missing text failures send nothing', async t => {

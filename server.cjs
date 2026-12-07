@@ -122,10 +122,10 @@ async function importRemote(store, rawUrl, options = {}) {
     const kind = documentKind(page.url, page.contentType, page.disposition, page.body.subarray(0, 1024));
     if (page.body.length > sizes[kind]) throw remoteError(413, '远端文档超过该类型的大小限制。');
     if (kind === 'pdf') {
-      return store.createPaper({ filename:nameAs(name, kind), buffer:page.body, maxBytes:maxPdf, title:explicitTitle || inheritedTitle, sourceUrl });
+      return store.createPaper({ filename:nameAs(name, kind), buffer:page.body, maxBytes:maxPdf, title:explicitTitle, sourceTitle:inheritedTitle, sourceUrl });
     }
     if (kind === 'text') {
-      return store.createTextPaper({ filename:nameAs(name, kind), buffer:page.body, maxBytes:maxText, title:explicitTitle || inheritedTitle, sourceUrl });
+      return store.createTextPaper({ filename:nameAs(name, kind), buffer:page.body, maxBytes:maxText, title:explicitTitle, sourceTitle:inheritedTitle, sourceUrl });
     }
     const extract = preferText => parsePaperHtml(page.body, page.url, page.contentType, { preferText });
     let parsed = extract(depth >= 2);
@@ -141,7 +141,7 @@ async function importRemote(store, rawUrl, options = {}) {
         try { parsed = extract(true); } catch { throw err; }
       }
     }
-    return store.createTextPaper({ filename:nameAs(name, 'text'), text:parsed.text, maxBytes:maxText, title:explicitTitle || inheritedTitle || parsed.title, sourceUrl });
+    return store.createTextPaper({ filename:nameAs(name, 'text'), text:parsed.text, maxBytes:maxText, title:explicitTitle, sourceTitle:inheritedTitle || parsed.title, sourceUrl });
   }
   try { return await importPage(initial, undefined, '', 0); }
   finally { session.close(); }

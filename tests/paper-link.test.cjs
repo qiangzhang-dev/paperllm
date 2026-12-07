@@ -39,6 +39,14 @@ test('discovers published PDF metadata, resolves relative links against the fina
   assert.deepEqual(parsePaperHtml(page,paper,'text/html',{preferText:true}),{kind:'text',text:paragraph,title:'A & B β > C'});
 });
 
+test('official OpenReview forum URLs use their stable PDF endpoint without downloading JS or guessing an ID', () => {
+  const link='https://openreview.net/forum?id=abc-123_X&noteId=review1#discussion';
+  assert.equal(normalizePaperLink(link),'https://openreview.net/pdf?id=abc-123_X');
+  for (const other of ['https://openreview.net.evil.example/forum?id=abc','https://openreview.net/forum?id=a&id=b','https://openreview.net/forum','https://openreview.net/group?id=venue']) {
+    assert.equal(normalizePaperLink(other),other);
+  }
+});
+
 test('recognizes only declared PDF links or unambiguous download affordances, not arbitrary links or speculative URL rewriting', () => {
   for (const tag of [
     '<link rel="alternate" type="application/pdf" href="//repo.example/get/7">',

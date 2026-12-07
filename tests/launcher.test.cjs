@@ -99,13 +99,16 @@ test('custom data/port starts, duplicate invocation reuses, scoped stop exits', 
   });
 
   await waitForHealth(port);
+  // The HTTP listener can answer just before the worker atomically replaces
+  // its provisional port:0 record. The launcher exits only after that write
+  // and its IPC readiness handshake, so use that signal before reading it.
+  const boot = await first.result;
+  assert.equal(boot.code, 0, boot.stderr); // double-click window is gone; service stays up
   const scope = resolveOptions({ data, port: String(port), noBrowser: true });
   const runtime = JSON.parse(await fs.readFile(runtimePath(scope), 'utf8'));
   assert.equal(runtime.port, port);
   assert.equal(runtime.projectRoot, scope.projectRoot);
   assert.equal(runtime.dataDir, scope.dataDir);
-  const boot = await first.result;
-  assert.equal(boot.code, 0, boot.stderr); // double-click window is gone; service stays up
   const wrongKey = await requestIpc(runtime.endpoint, {
     ...scope, type:'shutdown', nonce:'0'.repeat(64),
   });

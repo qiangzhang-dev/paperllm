@@ -1,34 +1,79 @@
 import { makeDemoPdf } from './demo.mjs';
+import { titleFromText } from './paper-title.mjs';
 import { transportControls } from './model-transport.mjs';
 import { chatOptions, effortLabel } from './chat-options.mjs';
 const $ = id => document.getElementById(id);
 const escapeSeg = encodeURIComponent;
 const paperPath = id => '/api/papers/' + escapeSeg(id);
 let papers=[], current=null, reader=null, annotations=[], messages=[], selection=null, chatQuote=null, editingNote=null, area=false, seq=0, pageTimer=0, pendingPage=null, toastTimer=0, settings={}, busyChats=new Set();
+let textIndex=null;
+let scopeAfterFocus=null;
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=String(text);if(cls)e.className=cls;return e;};
 function button(text,cls,fn){const e=el('button',text,cls);e.type='button';e.addEventListener('click',fn);return e;}
 function hint(msg,time=4200){if(!msg)return;$('toast').textContent=msg;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{$('toast').hidden=true;},time);}
 function guarded(fn){return (...args)=>Promise.resolve().then(()=>fn(...args)).catch(err=>hint(err.message||String(err),7000));}
-async function api(path,{method='GET',json,body,headers={},keepalive=false}={}){
-  const opts={method,headers:{...headers},cache:'no-store',keepalive};
+async function api(path,{method='GET',json,body,headers={},keepalive=false,signal}={}){
+  const opts={method,headers:{...headers},cache:'no-store',keepalive,signal};
   // An old tab must not send an excerpt, probe, or new key to a connection
   // that has been replaced in a different tab since this one was rendered.
   if(settings.connectionRevision && (/^\/api\/(?:models(?:\?|$)|settings\/test$|papers\/[^/]+\/chat$)/.test(path)||(path==='/api/settings'&&method==='PUT')))opts.headers['X-PaperDesk-Connection']=settings.connectionRevision;
   if(json!==undefined){opts.headers['Content-Type']='application/json';opts.body=JSON.stringify(json);}else if(body!==undefined)opts.body=body;
   const res=await fetch(path,opts), type=res.headers.get('content-type')||'';
   const data=type.includes('json')?await res.json():await res.text();
-  if(!res.ok)throw Object.assign(new Error(typeof data?.error==='string'?data.error:data?.error?.message||data?.message||('请求失败（'+res.status+'）')),{code:data?.code,status:res.status});
+  if(!res.ok)throw Object.assign(new Error(typeof data?.error==='string'?data.error:data?.error?.message||data?.message||('请求失败（'+res.status+'）')),{code:data?.code,status:res.status,requests:data?.requests});
   return data;
 }
 const choices=chatOptions({api,onChange:syncSend});
 function latestReply(){if(messages.length&&!$('chatPane').hidden)requestAnimationFrame(()=>{const box=$('history');box.scrollTop=box.scrollHeight;});}
 function setTab(name){const n=name==='notes';$('notesPane').hidden=!n;$('chatPane').hidden=n;$('notesTab').setAttribute('aria-selected',String(n));$('chatTab').setAttribute('aria-selected',String(!n));choices.show(!n);if(!n)latestReply();}
-function syncSend(){const busy=current&&busyChats.has(current.id);$('send').disabled=!current||busy||!choices.canSend();$('send').textContent=busy?'正在回答…':'发送问题';}
+function syncSend(){
+ const scope=$('chatScope'),busy=current&&busyChats.has(current.id),focused=!!chatQuote,selected=!!chatQuote?.quote;
+ if(focused){if(scopeAfterFocus===null)scopeAfterFocus=scope.value||'document';scope.value='related';}
+ else if(scopeAfterFocus!==null){scope.value=scopeAfterFocus;scopeAfterFocus=null;}
+ const whole=scope.value!=='related'&&!focused;
+ scope.disabled=!current||busy||focused;
+ const phase=textIndex?.phase,total=textIndex?.total||0,indexed=textIndex?.indexed||0;
+ const gate=whole&&(!settings.documentChat||!['ready','partial'].includes(phase));
+ $('scopeStatus').textContent=!current?'请先打开文献。':selected?'仅发送引用选段；其他正文不会发送。'
+   :focused?'以引用页为重点，只发送本页及少量相关原文，不发送图片。取消引用可恢复整篇问答。'
+   :!whole?'仅发送当前页及少量相关片段；不发送全文。'
+   :!settings.documentChat?'全文问答需要新版服务；请重启 PaperDesk，或改选“当前页及相关片段”。'
+   :phase==='failed'?'全文索引不可用。可重新打开文献重试，或改选“当前页及相关片段”。'
+   :!['ready','partial'].includes(phase)?'正在本机准备全文索引'+(total?'（'+indexed+'/'+total+' 页）':'')+'；就绪后可发送。'
+   :(phase==='partial'?'部分页面提取失败（已索引 '+indexed+'/'+total+' 页），仅可使用可读文字。':'已索引 '+indexed+' 页。')+(scope.value==='thorough'?'将使用全部可读文字；长文会先确认分段请求次数。':'短文发送完整文字；长文跨页检索或取样。如需逐字覆盖，请选“逐段通读”。');
+ $('send').disabled=!current||busy||gate||!choices.canSend();$('send').textContent=busy?'正在回答…':'发送问题';
+}
+function coverageCaption(c){
+ if(c.indexedPages<c.totalPages)return '仅基于部分索引 · 已索引 '+c.indexedPages+'/'+c.totalPages+' 页，其中 '+c.readablePages+' 页有可读文字；本次使用 '+c.sourcePages+' 页'+(c.mode==='thorough'?'（逐段阅读，'+c.requests+' 次模型请求）':c.mode==='overview'||c.mode==='retrieved'?'（摘录）':'')+'。未索引的页面不在本次回答范围内。';
+ const prefix={full:'已发送全部可读正文',thorough:'已逐段阅读全部可读正文',overview:'全文分段取样（非逐字全文）',retrieved:'全文检索摘录（非逐字全文）',pages:'已发送指定页的可读正文'}[c.mode];
+ return prefix?prefix+' · '+(c.mode==='thorough'?'分段覆盖 ':'本次发送 ')+c.sourcePages+'/'+c.readablePages+' 个可读页'+(c.readablePages<c.totalPages?'（文献共 '+c.totalPages+' 页）':'')+(c.mode==='thorough'?' · '+c.requests+' 次模型请求':''):'';
+}
 function inlineError(id,message=''){const e=$(id);e.textContent=message;e.hidden=!message;}
 function drawPapers(){const box=$('papers');box.replaceChildren();$('count').textContent=papers.length;const q=$('filter').value.toLocaleLowerCase().trim(), found=papers.filter(p=>(p.title+' '+(p.tags||[]).join(' ')).toLocaleLowerCase().includes(q));
  for(const p of found){const b=button('', 'paperRow'+(current?.id===p.id?' current':''),guarded(()=>openPaper(p.id)));b.dataset.paperId=p.id;b.setAttribute('aria-current',current?.id===p.id?'true':'false');const kind=p.kind==='text'?'文本':(p.sourceUrl?'链接 PDF':'PDF');b.append(el('strong',p.title||'未命名论文'),el('small',(p.tags||[]).length?p.tags.join(' · '):(kind+(p.pageCount?' · '+p.pageCount+' 页':''))));box.append(b);}
  if(!found.length)box.append(el('p',q?'没有匹配的论文。':'你的文献将出现在这里。','quiet'));}
 async function loadPapers(){papers=(await api('/api/papers')).papers||[];drawPapers();}
+// The server conditionally accepts a suggestion only if the current name
+// still came from a filename. Keep manual edits and reading progress intact
+// if replies to a rename, navigation and background extraction cross.
+async function saveDetectedTitle(id, title) {
+ if(!title)return;
+ const {paper}=await api(paperPath(id),{method:'PATCH',json:{detectedTitle:title}});
+ for(const entry of [papers.find(p=>p.id===id),current]){
+   if(entry?.id!==id || entry.titleSource!=='filename')continue;
+   entry.title=paper.title;entry.titleSource=paper.titleSource;
+ }
+ if(current?.id===id)$('docTitle').textContent=current.title;
+ drawPapers();
+}
+async function identifyUnopened(pdfs) {
+ if(!pdfs.length)return;
+ const {unopenedPdfTitle}=await import('./reader.mjs');
+ for(const p of pdfs){
+   try{await saveDetectedTitle(p.id,await unopenedPdfTitle(paperPath(p.id)+'/pdf',p.filename));}
+   catch{/* The next open can retry; the saved PDF is already available. */}
+ }
+}
 function flushPage(keepalive=false){clearTimeout(pageTimer);const p=pendingPage;pendingPage=null;if(p)api(paperPath(p.id),{method:'PATCH',json:{lastPage:p.page,pageCount:p.total},keepalive}).catch(e=>{if(current?.id===p.id)hint('阅读进度未保存：'+e.message);});}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushPage(true);});
 window.addEventListener('pagehide',()=>flushPage(true));
@@ -91,35 +136,43 @@ function focusNote(a){if(!a?.id)return;setTab('notes');const node=[...$('annotat
 function appendAnswer(node,txt,sources=[]){const known=new Set(sources.map(s=>Number(s.page)));const r=/\[p\.(\d+)\]/gi;let start=0;let m;while((m=r.exec(txt))){node.append(document.createTextNode(txt.slice(start,m.index)));const page=Number(m[1]);if(known.has(page)){node.append(button('第 '+page+' 页','cite',()=>goPage(page)));}else node.append(document.createTextNode(m[0]));start=r.lastIndex;}node.append(document.createTextNode(txt.slice(start)));}
 function renderChat(){const box=$('history');box.replaceChildren();if(!messages.length)box.append(el('p','可试问：“核心方法是什么？实验对照在哪一页？”','quiet'));
  for(const m of messages){const as=m.role==='assistant', item=el('article',null,'message '+(as?'assistant':'user'));item.append(el('strong',as?'论文助手':'我'));if(as&&m.model)item.append(el('small',m.model+' · '+effortLabel(m.effort||'auto'),'replyModel'));const p=el('p');if(as)appendAnswer(p,String(m.content||''),m.sources||[]);else p.textContent=m.content||'';item.append(p);
- if(as&&m.sources?.length){const det=el('details'),sum=el('summary','查看本次使用的原文');det.append(sum);for(const s of m.sources){const b=button('第 '+s.page+' 页','cite',()=>goPage(s.page));det.append(b,el('blockquote',s.excerpt||''));}item.append(det);}box.append(item);}
+ if(as&&m.coverage)item.append(el('strong',coverageCaption(m.coverage),'replyScope'));
+ if(as&&m.sources?.length){const det=el('details'),sum=el('summary',m.coverage?.mode==='thorough'?'核对分段笔记引用的原文':'查看本次使用的原文');det.append(sum);for(const s of m.sources){const b=button('第 '+s.page+' 页','cite',()=>goPage(s.page));det.append(b,el('blockquote',s.excerpt||''));}item.append(det);}box.append(item);}
  syncSend();
- const badge=$('quoteBadge');badge.hidden=!chatQuote;badge.replaceChildren();if(chatQuote){badge.append(el('p',chatQuote.quote?'仅引用第 '+chatQuote.page+' 页选段：'+chatQuote.quote.slice(0,70):'从第 '+chatQuote.page+' 页及相关页的文字查找（不发送框选图片）。','muted small'),button('取消引用','smallBtn',()=>{chatQuote=null;renderChat();}));}}
+ const badge=$('quoteBadge');badge.hidden=!chatQuote;badge.replaceChildren();if(chatQuote){badge.append(el('p',chatQuote.quote?'仅引用第 '+chatQuote.page+' 页选段：'+chatQuote.quote.slice(0,70):'阅读位置：第 '+chatQuote.page+' 页（不发送框选图片）。','muted small'),button('取消引用','smallBtn',()=>{chatQuote=null;renderChat();}));}}
 function updateControls(){for(const id of ['pageNote','exportBtn','question'])$(id).disabled=!current;$('area').disabled=!current||current.kind==='text';inlineError('chatError');renderChat();latestReply();}
 function resetView(){clearTimeout(pageTimer);pendingPage=null;const old=reader;reader=null;current=null;seq++;try{old?.destroy();}catch{}$('question').value='';annotations=[];messages=[];chatQuote=null;resetComposer();$('welcome').hidden=false;$('document').hidden=true;$('reader').replaceChildren();drawPapers();renderNotes();updateControls();try{localStorage.removeItem('paperdesk.last');}catch{}}
 async function openPaper(id){if(!id)return;if(current?.id===id&&reader?.pageCount)return;const token=++seq,state=await api(paperPath(id)+'/state');if(seq!==token)return;
  flushPage();try{reader?.destroy();}catch{}reader=null;$('question').value='';$('reader').replaceChildren();current=state.paper||papers.find(p=>p.id===id);if(!current)throw Error('无法读取论文条目');annotations=state.annotations||[];messages=state.messages||[];chatQuote=null;resetComposer();
+ textIndex={phase:current.kind==='text'?'ready':'loading',indexed:state.indexedPages?.length||0,total:state.pageCount||0};
  $('welcome').hidden=true;$('document').hidden=false;$('docTitle').textContent=current.title;$('docType').textContent=current.kind==='text'?'TEXT / MARKDOWN':(current.sourceUrl?'IMPORTED PDF':'ORIGINAL PDF');
  const source=$('sourceLink');source.hidden=true;source.removeAttribute('href');if(current.sourceUrl){try{const u=new URL(current.sourceUrl);if(['https:','http:'].includes(u.protocol)&&!u.username&&!u.password){source.href=u.href;source.hidden=false;}}catch{}}
  drawPapers();renderNotes();updateControls();try{localStorage.setItem('paperdesk.last',id);}catch{}
  if(current.kind==='text'){
-   try{const textState=await api(paperPath(id)+'/text');if(seq!==token)return;reader=textReader(textState.pages||[],state.lastPage||current.lastPage||1,(page,total)=>{if(seq!==token)return;current.lastPage=page;current.pageCount=total;clearTimeout(pageTimer);pendingPage={id,page,total};pageTimer=setTimeout(flushPage,160);},s=>{if(seq===token)showSelection(s);});reader.setAnnotations(annotations);}catch(e){if(seq===token)hint('文本未能打开：'+(e.message||e),8000);}return;
+   try{const textState=await api(paperPath(id)+'/text');if(seq!==token)return;reader=textReader(textState.pages||[],state.lastPage||current.lastPage||1,(page,total)=>{if(seq!==token)return;current.lastPage=page;current.pageCount=total;clearTimeout(pageTimer);pendingPage={id,page,total};pageTimer=setTimeout(flushPage,160);},s=>{if(seq===token)showSelection(s);});reader.setAnnotations(annotations);
+     if(current.titleSource==='filename')await saveDetectedTitle(id,titleFromText(textState.pages?.[0]?.text||'')).catch(()=>{});
+   }catch(e){if(seq===token)hint('文本未能打开：'+(e.message||e),8000);}return;
  }
  const {PdfReader}=await import('./reader.mjs');if(seq!==token)return;
  const viewer=new PdfReader($('reader'),{
  onPage:(page,total)=>{if(seq!==token)return;current.lastPage=page;current.pageCount=total;clearTimeout(pageTimer);pendingPage={id,page,total};pageTimer=setTimeout(flushPage,160);},
  onSelection:s=>{if(seq===token&&s)showSelection(s);},onAnnotationClick:a=>{if(seq===token)focusNote(a);},
  onIndexed:async pages=>{if(Array.isArray(pages)&&pages.length)await api(paperPath(id)+'/text',{method:'POST',json:{pages}});},
+ onIndexProgress:progress=>{if(seq===token){textIndex=progress;syncSend();}},
  onStatus:m=>{if(seq===token&&m)hint(String(m),6500);}});
- reader=viewer;try{await viewer.open({id,url:paperPath(id)+'/pdf',page:state.lastPage||current.lastPage||1,annotations,indexedPages:Array.isArray(state.indexedPages)?state.indexedPages:[]});}catch(e){if(seq===token){hint('原文未能打开：'+(e.message||e),8000);}}}
+ reader=viewer;try{await viewer.open({id,url:paperPath(id)+'/pdf',page:state.lastPage||current.lastPage||1,annotations,indexedPages:Array.isArray(state.indexedPages)?state.indexedPages:[]});
+   if(seq===token&&current.titleSource==='filename')await saveDetectedTitle(id,await viewer.readTitle(current.filename)).catch(()=>{});
+ }catch(e){if(seq===token){textIndex.phase='failed';syncSend();hint('原文未能打开：'+(e.message||e),8000);}}}
 async function upload(files){
- let opened=null,imported=0;const errors=[];
+ let opened=null,imported=0;const errors=[],pdfs=[];
  for(const f of files){try{
    const pdf=/\.pdf$/i.test(f.name), md=/\.(?:md|markdown)$/i.test(f.name);
    if(!pdf&&!md&&!/\.txt$/i.test(f.name))throw Error('请选择 PDF、TXT 或 Markdown 文件。');
    if(f.size>(pdf?250:25)*1024*1024)throw Error('文件超过 '+(pdf?250:25)+' MiB 上限。');
    const res=await api(pdf?'/api/papers':'/api/papers/text',{method:'POST',headers:{'Content-Type':pdf?'application/pdf':md?'text/markdown':'text/plain','X-Filename':encodeURIComponent(f.name)},body:f});opened=res.paper.id;imported++;
+   if(pdf&&res.paper.titleSource==='filename')pdfs.push(res.paper);
  }catch(e){errors.push(f.name+'：'+e.message);}}
- if(opened){$('filter').value='';await loadPapers();await openPaper(opened);}
+ if(opened){$('filter').value='';await loadPapers();void identifyUnopened(pdfs.filter(p=>p.id!==opened)).catch(()=>{});await openPaper(opened);}
  if(imported||errors.length)hint('已导入 '+imported+' 篇'+(errors.length?'；'+errors.join('；'):'。'),errors.length?7500:2800);
 }
 function openImportMenu(){inlineError('importError');inlineError('pasteError');$('importMenu').showModal();}
@@ -132,13 +185,17 @@ $('pasteForm').onsubmit=async e=>{e.preventDefault();
  const body=$('pasteBody'),btn=$('pasteSubmit'),value=body.value,title=$('pasteTitle').value.trim();if(!value.trim()||btn.disabled)return;
  if(new Blob([value]).size>25*1024*1024){inlineError('pasteError','文本超过 25 MiB 上限。');return;}
  btn.disabled=true;body.readOnly=true;btn.textContent='正在导入…';inlineError('pasteError');
- try{const res=await api('/api/papers/text',{method:'POST',json:{filename:'已粘贴文本.txt',text:value,title:title||'已粘贴文本'}});
+ try{const res=await api('/api/papers/text',{method:'POST',json:{filename:'已粘贴文本.txt',text:value,title:title||undefined}});
    body.value='';$('pasteTitle').value='';$('pasteBox').open=false;$('importMenu').close();$('filter').value='';await loadPapers();await openPaper(res.paper.id);hint('文本已导入本机。');
  }catch(err){inlineError('pasteError',err.message);}finally{body.readOnly=false;btn.disabled=!body.value.trim();btn.textContent='导入这段文本';}};
+let urlImport=null;
+// Closing the dialog (button or Escape) also disconnects the server-side
+// download, rather than silently opening a finished paper minutes later.
+$('importMenu').addEventListener('close',()=>urlImport?.abort());
 $('importForm').onsubmit=async e=>{e.preventDefault();const url=$('importUrl').value.trim();if(!url){inlineError('importError','请先输入公开文献链接。');return;}
  let parsed;try{parsed=new URL(url);if(!['http:','https:'].includes(parsed.protocol)||parsed.username||parsed.password)throw Error();}catch{inlineError('importError','请输入不含账号密码的公开 HTTP(S) 链接。');return;}
- const btn=$('importUrlSubmit');if(btn.disabled)return;btn.disabled=true;btn.textContent='正在导入…';inlineError('importError');
- try{const res=await api('/api/papers/import-url',{method:'POST',json:{url:parsed.href,title:$('importUrlTitle').value.trim()||undefined}});$('importUrl').value='';$('importUrlTitle').value='';$('importMenu').close();$('filter').value='';await loadPapers();await openPaper(res.paper.id);hint('已从链接导入文献。');}catch(err){inlineError('importError',err.message);}finally{btn.disabled=false;btn.textContent='从链接导入';}};
+ const btn=$('importUrlSubmit');if(btn.disabled)return;const ctl=urlImport=new AbortController();btn.disabled=true;btn.textContent='正在下载…';inlineError('importError');
+ try{const res=await api('/api/papers/import-url',{method:'POST',signal:ctl.signal,json:{url:parsed.href,title:$('importUrlTitle').value.trim()||undefined}});if(ctl.signal.aborted)return;urlImport=null;$('importUrl').value='';$('importUrlTitle').value='';$('importMenu').close();$('filter').value='';await loadPapers();await openPaper(res.paper.id);hint('已从链接导入文献。');}catch(err){if(!ctl.signal.aborted)inlineError('importError',err.message);}finally{urlImport=null;btn.disabled=false;btn.textContent='从链接导入';}};
 $('demo').onclick=guarded(async()=>{const sample='PaperDesk Reading Tour.pdf';const existing=papers.find(p=>p.title==='PaperDesk Reading Tour'||p.filename===sample);if(existing){await openPaper(existing.id);return;}await upload([new File([makeDemoPdf()],sample,{type:'application/pdf'})]);});
 let enters=0;document.addEventListener('dragover',e=>{if(e.dataTransfer?.types?.includes('Files'))e.preventDefault();});document.addEventListener('dragenter',e=>{if(e.dataTransfer?.types?.includes('Files')){enters++;document.body.classList.add('dragging');}});document.addEventListener('dragleave',()=>{if(--enters<=0){enters=0;document.body.classList.remove('dragging');}});document.addEventListener('drop',e=>{if(e.dataTransfer?.files?.length){e.preventDefault();document.body.classList.remove('dragging');enters=0;guarded(upload)(e.dataTransfer.files);}});
 $('filter').oninput=drawPapers;$('notesTab').onclick=()=>setTab('notes');$('chatTab').onclick=()=>setTab('chat');
@@ -148,9 +205,18 @@ $('cancelNote').onclick=resetComposer;$('saveNote').onclick=guarded(async()=>{if
  const body={...selected,note,color:$('noteColor').value}, path=paperPath(id)+'/annotations'+(editingNote?'/'+escapeSeg(editingNote.id):'');const res=await api(path,{method:editingNote?'PATCH':'POST',json:body});if(current?.id!==id)return;const a=res.annotation;
  annotations=[...annotations.filter(x=>x.id!==a.id),a];reader.setAnnotations(annotations);resetComposer();renderNotes();hint('已保存到本机。');});
 $('askSelection').onclick=()=>{if(!selection)return;chatQuote={page:selection.page,quote:selection.quote};setTab('chat');renderChat();$('question').focus();};
+$('chatScope').onchange=syncSend;
 $('exportBtn').onclick=()=>{if(!current)return;const a=document.createElement('a');a.href=paperPath(current.id)+'/export';a.download=current.title+'.md';a.click();};
 $('send').onclick=guarded(async()=>{if(!current||!choices.canSend())return;const id=current.id,q=$('question').value.trim();if(!q){inlineError('chatError','请先输入问题。');$('question').focus();return;}if(busyChats.has(id))return;const quote=chatQuote,requested=choices.selection();busyChats.add(id);inlineError('chatError');syncSend();
- try{const res=await api(paperPath(id)+'/chat',{method:'POST',json:{question:q,page:quote?.page||filePage(),quote:quote?.quote||'',...requested}});if(current?.id===id){messages=res.messages||[...messages,{role:'user',content:q},{role:'assistant',content:res.answer,sources:res.sources,...requested}];if(chatQuote===quote)chatQuote=null;if($('question').value.trim()===q)$('question').value='';latestReply();}}catch(err){if(current?.id===id)inlineError('chatError',err.message);}finally{busyChats.delete(id);if(current?.id===id)renderChat();}});
+ const scope=quote?'related':$('chatScope').value||'document',revision=settings.connectionRevision;
+ const payload={question:q,page:quote?.page||filePage(),quote:quote?.quote||'',scope,expectedPages:textIndex?.total||undefined,allowPartial:textIndex?.phase==='partial',...requested};
+ const send=extra=>api(paperPath(id)+'/chat',{method:'POST',json:{...payload,...extra}});
+ try{let res;try{res=await send();}catch(err){
+   if(err.code!=='CONFIRM_FULL_READ'||!Number.isSafeInteger(err.requests))throw err;
+   if(current?.id!==id||settings.connectionRevision!==revision||!window.confirm(err.message))return;
+   res=await send({confirmRequests:err.requests});
+ }
+ if(current?.id===id){messages=res.messages||[...messages,{role:'user',content:q},{role:'assistant',content:res.answer,sources:res.sources,coverage:res.coverage,...requested}];if(chatQuote===quote)chatQuote=null;if($('question').value.trim()===q)$('question').value='';latestReply();}}catch(err){if(current?.id===id)inlineError('chatError',err.message);}finally{busyChats.delete(id);if(current?.id===id)renderChat();}});
 $('question').onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('send').click();}};
 const transport=transportControls({api,selection:()=>choices.selection()});
 const isLegacy=s=>s.keyStorage==='session'&&!s.connectionRevision;
@@ -180,8 +246,8 @@ $('settingsForm').onsubmit=async e=>{
  }catch(err){inlineError('connectionError',err.message);}finally{$('saveConnection').disabled=false;}
 };
 $('settings').addEventListener('close',()=>{$('key').value='';});
-$('editPaper').onclick=()=>{if(!current)return;$('newTitle').value=current.title;$('newTags').value=(current.tags||[]).join(', ');$('edit').showModal();};
-$('editForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{if(!current)return;const id=current.id;const r=await api(paperPath(id),{method:'PATCH',json:{title:$('newTitle').value.trim(),tags:$('newTags').value.split(/[,，]/).map(t=>t.trim()).filter(Boolean)}});if(current?.id===id){current=r.paper;$('docTitle').textContent=current.title;}$('edit').close();await loadPapers();hint('条目已更新。');})();};
+$('editPaper').onclick=()=>{if(!current)return;const field=$('newTitle');field.value=field.dataset.originalTitle=current.title;$('newTags').value=(current.tags||[]).join(', ');$('edit').showModal();};
+$('editForm').onsubmit=e=>{e.preventDefault();guarded(async()=>{if(!current)return;const id=current.id,field=$('newTitle'),title=field.value.trim();const r=await api(paperPath(id),{method:'PATCH',json:{title:title!==field.dataset.originalTitle?title:undefined,tags:$('newTags').value.split(/[,，]/).map(t=>t.trim()).filter(Boolean)}});if(current?.id===id){current=r.paper;$('docTitle').textContent=current.title;}$('edit').close();await loadPapers();hint('条目已更新。');})();};
 $('removePaper').onclick=guarded(async()=>{if(!current||!confirm('删除本机这篇论文、批注及问答记录？'))return;const id=current.id;await api(paperPath(id),{method:'DELETE'});$('edit').close();resetView();await loadPapers();if(papers.length)await openPaper(papers[0].id);});
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=() => $(b.dataset.close).close();
 async function init(){updateControls();renderNotes();api('/api/settings').then(s=>{if(!settings.apiStyle)useSettings(s);}).catch(()=>{if(!settings.apiStyle){useSettings({});hint('连接设置暂时无法读取，可点「API 连接」重试。');}});await loadPapers();let last;try{last=localStorage.getItem('paperdesk.last');}catch{}if(papers.length){const p=papers.find(p=>p.id===last)||papers[0];await openPaper(p.id);}}

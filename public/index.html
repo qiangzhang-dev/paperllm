@@ -17,10 +17,12 @@
 <div class="inline" id="composer" hidden><strong id="selCaption"></strong><blockquote id="selText"></blockquote><label for="noteBody">我的笔记</label><textarea id="noteBody" rows="3" placeholder="写下理解、疑问，或只保存高亮…"></textarea><div class="actions"><select id="noteColor" aria-label="标记颜色"><option value="yellow">麦黄</option><option value="green">青绿</option><option value="blue">浅蓝</option><option value="pink">淡粉</option></select><button id="saveNote" class="primary">保存批注</button><button id="askSelection">问这段</button><button id="cancelNote">取消</button></div></div>
 <div class="subhead"><h3>已记批注 <span id="noteCount">0</span></h3><button id="exportBtn">导出 Markdown</button></div><div id="annotations" class="cards"></div></section>
 <section class="tabBody" id="chatPane" role="tabpanel" aria-labelledby="chatTab" hidden>
-  <div class="eyebrow">ASK THE PAPER</div><h2>读到哪，问到哪</h2><p class="muted" id="chatInfo">提问时才向配置的 API 发送问题和相关原文片段。</p>
+  <div class="eyebrow">ASK THE PAPER</div><h2>向这篇文献提问</h2><p class="muted" id="chatInfo">发送问题时，所选范围的可读文字才会发往模型网关。</p>
   <div id="history"></div>
   <div class="chatCompose">
     <div id="quoteBadge" hidden></div>
+    <label for="chatScope">原文范围</label><select id="chatScope" aria-describedby="scopeStatus"><option value="document" selected>整篇文献 · 自动（单次请求）</option><option value="thorough">逐段通读 · 长文可能多次请求</option><option value="related">当前页及相关片段</option></select>
+    <p id="scopeStatus" class="muted small" role="status"></p>
     <label for="question">关于这篇论文的问题</label><textarea id="question" rows="3" placeholder="这个方法为什么有效？请用原文解释。"></textarea>
     <div class="chatOptions">
       <div><label for="chatModel">模型</label><select id="chatModel" disabled><option>尚未配置连接</option></select></div>
@@ -36,7 +38,7 @@
 <input type="file" id="file" accept=".pdf,application/pdf" multiple hidden>
 <input type="file" id="textFile" accept=".txt,.md,.markdown,text/plain,text/markdown" multiple hidden>
 <dialog id="importMenu" aria-labelledby="importTitle">
-  <div class="eyebrow">IMPORT</div><h2 id="importTitle">导入文献</h2><p>选择本机文件，或让 PaperDesk 从公开链接下载并保存副本。</p>
+  <div class="eyebrow">IMPORT</div><h2 id="importTitle">导入文献</h2><p>导入后自动识别论文标题；识别不到时保留文件名。不会改动本机原文件。</p>
   <div class="importChoices"><button type="button" class="importChoice" id="choosePdf"><strong>PDF 文件</strong><small>保留原版页面、公式和图表</small></button><button type="button" class="importChoice" id="chooseText"><strong>文本 / Markdown</strong><small>UTF-8 文本，适合快速检索和问答</small></button></div>
   <details id="pasteBox" class="pasteBox"><summary>直接粘贴文本</summary><form id="pasteForm">
     <label for="pasteTitle">文本标题（可选）</label><input id="pasteTitle" maxlength="250" placeholder="例如：方法部分笔记">
@@ -46,8 +48,8 @@
   </form></details>
   <div class="importDivider"><span>或</span></div>
   <form id="importForm"><label for="importUrl">公开文献链接</label><input id="importUrl" type="url" placeholder="https://arxiv.org/abs/…" autocomplete="url" spellcheck="false">
-  <label for="importUrlTitle">标题（可选）</label><input id="importUrlTitle" maxlength="250" placeholder="留空则使用文件名">
-  <p class="muted small">从公开 HTTP(S) 地址下载文献；会检查目标及重定向，不读取内网和本机地址。PDF 上限 250 MiB，文本上限 25 MiB。</p>
+  <label for="importUrlTitle">标题（可选）</label><input id="importUrlTitle" maxlength="250" placeholder="留空则自动识别论文标题">
+  <p class="muted small">支持公开 PDF、arXiv、OpenReview 或开放全文网页。自动使用已配置的 HTTP(S) 或 Windows 系统代理，不读取内网地址。PDF 上限 250 MiB，文本上限 25 MiB；关闭窗口可取消下载。</p>
   <p id="importError" class="inlineError" role="alert" hidden></p>
   <div class="modalActions"><button type="button" data-close="importMenu">取消</button><button type="submit" class="primary" id="importUrlSubmit">从链接导入</button></div>
 </form></dialog>

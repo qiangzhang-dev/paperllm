@@ -23,7 +23,7 @@ export function transportControls({api,selection}){
     const dest=remoteHttp(url.value.trim());
     if(dest!==accepted)accepted='';
     box.hidden=!dest;cb.checked=!!dest&&accepted===dest;
-    if(dest)note.textContent='目标：'+dest+'。获取模型列表也会发送 Key；提问还会发送问题和原文片段。它们可能在传输途中被读取。';
+    if(dest)note.textContent='目标：'+dest+'。获取模型列表也会发送 Key；提问还会发送问题和所选范围的原文（可能包括全部正文）。它们可能在传输途中被读取。';
     const existing=!!saved.hasKey&&sameUrl(), damaged=!!saved.credentialError&&sameUrl();
     $('clearKeyLabel').hidden=!existing&&!damaged;
     if(!existing&&!damaged)clear.checked=false;
@@ -47,7 +47,7 @@ export function transportControls({api,selection}){
   });
   function banner(s){
     const info=$('chatInfo');const http=s.insecureTransport&&remoteHttp(s.baseUrl||'');
-    info.textContent=http?'未加密连接：模型列表请求会将 Key 发往 '+new URL(http).host+'；发送问题时还会附上所用原文片段。':'提问时才向配置的 API 发送问题和相关原文片段。';
+    info.textContent=http?'未加密连接：模型列表请求会将 Key 发往 '+new URL(http).host+'；提问时所选范围的原文（可能包括全部正文）也将明文发送。':'发送问题时，所选范围的可读文字才会发往模型网关。不发送 PDF、批注或对话历史。';
   }
   return {
     banner,

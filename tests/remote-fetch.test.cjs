@@ -8,7 +8,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { createRemoteDownloader, publicAddress, requestOptions, validateRemoteUrl, validateUrl } = require('../lib/remote-fetch.cjs');
-const { createServer } = require('../server.cjs');
+const { createServer, importRemote } = require('../server.cjs');
 
 // All transport-boundary checks below use in-memory responses or a loopback
 // fixture. No DNS request, real paper or upstream credential is used.
@@ -131,6 +131,31 @@ test('rejects oversized declared, chunked, decompressed, and cumulative download
   await new Promise(resolve=>origin.listen(0,'127.0.0.1',resolve)); t.after(()=>new Promise(resolve=>origin.close(resolve)));
   await use({maxBytes:128,requestImpl:(opts,cb)=>http.request({...opts,hostname:'127.0.0.1',port:origin.address().port},cb)}, d=>
     rejects(()=>d.download('http://paper.example.test/bounded'),413));
+});
+
+test('distinguishes DNS, initial-response and idle-body stalls, while an active slow download keeps making progress',async()=>{
+  const never=()=>new Promise(()=>{}), url='https://papers.example.test/throttled';
+  await use({headersTimeoutMs:30,lookup:never,fetchImpl:never},d=>assert.rejects(d.download(url),e=>e.status===504&&/域名解析/.test(e.message)));
+  await use({headersTimeoutMs:30,fetchImpl:never},d=>assert.rejects(d.download(url),e=>e.status===504&&/等待响应/.test(e.message)));
+  await use({idleTimeoutMs:30,fetchImpl:async()=>new Response(new ReadableStream({start(c){c.enqueue(Buffer.from('part'));}}))},
+    d=>assert.rejects(d.download(url),e=>e.status===504&&/新数据/.test(e.message)));
+  const body=new ReadableStream({start(c){let n=0;this.t=setInterval(()=>{c.enqueue(Buffer.from('x'));if(++n===6){clearInterval(this.t);c.close();}},30);},cancel(){clearInterval(this.t);}});
+  await use({headersTimeoutMs:80,idleTimeoutMs:110,timeoutMs:2500,fetchImpl:async()=>new Response(body)},async d=>assert.equal((await d.download(url)).body.toString(),'xxxxxx'));
+});
+
+test('one same-hop GET retry can recover a stalled download without saving partial/duplicate papers or resetting budgets',async()=>{
+  let calls=0, lookups=0, saved=0, discarded=false;
+  const url='https://papers.example.test/file.pdf', full=Buffer.from('%PDF-1.4\ncomplete\n%%EOF');
+  const stalled=()=>new Response(new ReadableStream({start(c){c.enqueue(Buffer.from('123'));},cancel(){discarded=true;}}),{headers:{'content-type':'application/pdf'}});
+  const fetchImpl=async u=>{assert.equal(u,url);return ++calls === 1 ? stalled() : new Response(full,{headers:{'content-type':'application/pdf'}});};
+  const opts={lookup:async()=>{lookups++;return [a4];},idleTimeoutMs:35,fetchImpl,timeoutMs:2000};
+  const store={createPaper(input){saved++;assert.deepEqual(input.buffer,full);return {id:'saved'};}};
+  assert.deepEqual(await importRemote(store,url,opts),{id:'saved'});
+  assert.deepEqual([calls,lookups,saved,discarded],[2,1,1,true]);
+  calls=0;await rejects(()=>importRemote(store,url,{...opts,maxBytes:full.length+2}),413);
+  assert.equal(saved,1);assert.equal(calls,2);
+  calls=0;await use({fetchImpl:async()=>{calls++;return new Response(null,{status:403});}},d=>rejects(()=>d.download(url),502));
+  assert.equal(calls,1);
 });
 
 test('HTTP import: DOI-like landing/redirect to PDF, arXiv, open HTML fallback and original metadata', async t => {

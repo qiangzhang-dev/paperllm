@@ -1,8 +1,21 @@
 // PaperDesk: offline, continuous-page PDF reader. Rectangles are fractions of
 // the visible page, so resizing and drawing never change stored positions.
 import { getDocument, GlobalWorkerOptions, PasswordResponses, TextLayer } from './vendor/pdfjs/pdf.min.mjs';
+import { titleFromPdf } from './paper-title.mjs';
 const assets = new URL('./vendor/pdfjs/', import.meta.url);
 GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', assets).href;
+function loadPdf(url, extra = {}) {
+  return getDocument({url,cMapUrl:new URL('cmaps/',assets).href,cMapPacked:true,standardFontDataUrl:new URL('standard_fonts/',assets).href,
+    wasmUrl:new URL('wasm/',assets).href,iccUrl:new URL('iccs/',assets).href,isEvalSupported:false,enableXfa:false,useWorkerFetch:true,...extra});
+}
+// For batch members which aren't being opened, read from the already saved
+// local copy. Never prompt for a password or fail an import over its title.
+export async function unopenedPdfTitle(url, filename) {
+  const task = loadPdf(url, {disableAutoFetch:true,disableStream:true});
+  try { return await titleFromPdf(await task.promise, filename); }
+  catch { return ''; }
+  finally { await task.destroy().catch(()=>{}); }
+}
 const CSS_UNITS = 96/72, GUTTER = 16, MAX_PIXELS = 12_000_000;
 const colors = {yellow:'#f6ca55',amber:'#f6ca55',green:'#65bc89',mint:'#65bc89',teal:'#5bbcb7',blue:'#68aaee',purple:'#a792dc',pink:'#eb94aa',rose:'#eb94aa',orange:'#f2a168'};
 const icons = { back:'m14 5-7 7 7 7', next:'m10 5 7 7-7 7', plus:'M5 12h14M12 5v14', minus:'M5 12h14', fit:'M3 5v14m18-14v14M5 12h14m-4-4 4 4-4 4m-6-8-4 4 4 4', find:'M20 20l-4.5-4.5M17 10.5A6.5 6.5 0 1 1 4 10.5a6.5 6.5 0 0 1 13 0', x:'m6 6 12 12M18 6 6 18' };
@@ -82,8 +95,7 @@ export class PdfReader {
     const s=this.current={id,slots:[],wanted:[],mounted:new Set(),plain:new Map(),loadingText:new Map(),running:0,indexed:new Set(indexedPages),doc:null};
     this.annotations=Array.isArray(annotations)?annotations:[];this.empty.hidden=false;this.empty.textContent='正在打开 PDF…';
     try {
-      s.loader=getDocument({url,cMapUrl:new URL('cmaps/',assets).href,cMapPacked:true,standardFontDataUrl:new URL('standard_fonts/',assets).href,
-        wasmUrl:new URL('wasm/',assets).href,iccUrl:new URL('iccs/',assets).href,isEvalSupported:false,enableXfa:false,useWorkerFetch:true});
+      s.loader=loadPdf(url);
       s.loader.onPassword=(unlock,reason)=>this._askPassword(s,unlock,reason);
       const doc=await s.loader.promise;if(this.current!==s)return;s.doc=doc;
       const initial=clamp(Math.floor(Number(page))||1,1,doc.numPages),p=await doc.getPage(initial);
@@ -100,6 +112,12 @@ export class PdfReader {
     }catch(e){
       if(this.current!==s)return;this.close();this.empty.textContent='无法打开 PDF：'+err(e);this._status(this.empty.textContent);throw e;
     }
+  }
+  async readTitle(filename) {
+    const s=this.current;
+    if (!s?.doc) return '';
+    const candidate=await titleFromPdf(s.doc, filename);
+    return s===this.current ? candidate : '';
   }
   _askPassword(s,unlock,reason){
     if(this.current!==s)return;this._dropPassword();
@@ -206,14 +224,16 @@ export class PdfReader {
     if(!this.hooks.onIndexed)return;
     const queue=[first,...s.slots.map(p=>p.n).filter(n=>n!==first)].filter(n=>!s.indexed.has(n));
     let batch=[],size=0,failures=0;
-    const flush=async()=>{if(!batch.length||this.current!==s)return;const rows=batch;batch=[];size=0;await this.hooks.onIndexed(rows,s.id);for(const r of rows)s.indexed.add(r.page);};
+    const progress=phase=>{if(this.current===s)this.hooks.onIndexProgress?.({phase,indexed:s.indexed.size,total:s.doc.numPages});};
+    const flush=async()=>{if(!batch.length||this.current!==s)return;const rows=batch;batch=[];size=0;await this.hooks.onIndexed(rows,s.id);for(const r of rows)s.indexed.add(r.page);progress('indexing');};
+    progress('indexing');
     try{
       for(let i=0;i<queue.length&&this.current===s;i++){
         const n=queue[i];let value;try{value=await this.getPageText(n);}catch{failures++;continue;}if(this.current!==s)return;
         batch.push({page:n,text:value});size+=value.length;if(i===0||batch.length>=8||size>=120_000)await flush();if(i%3===0)await delay(8);
       }
-      await flush();if(failures&&this.current===s)this._status(failures+' 页文字提取失败，可正常阅读原页。');
-    }catch(e){if(this.current===s)this._status('无法保存全文索引；再次打开会重试：'+err(e));}
+      await flush();progress(failures?'partial':'ready');if(failures&&this.current===s)this._status(failures+' 页文字提取失败，可正常阅读原页。');
+    }catch(e){progress('failed');if(this.current===s)this._status('无法保存全文索引；再次打开会重试：'+err(e));}
   }
   setAnnotations(list){this.annotations=Array.isArray(list)?list:[];if(this.current)for(const s of this.current.mounted)this._marks(s);}
   _marks(slot){
