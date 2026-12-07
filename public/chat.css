@@ -14,6 +14,11 @@
 .replyModel{display:block;margin-top:2px}
 .replyScope{display:block;color:var(--accent);font-size:12px;line-height:1.5;margin-top:6px}
 #chatScope{width:100%;font-size:13px}#scopeStatus{font-size:12px;margin:4px 0}
+#partialIndexRow{align-items:center;color:#73502e;margin:4px 0}
+#quoteBadge:not([hidden]){background:var(--sub);border-left:3px solid var(--accent);border-radius:4px;padding:6px 8px;margin-bottom:8px}
+#quoteBadge .smallBtn{font-size:11px;margin:4px 0 0}
+.message details{margin-top:6px}.message summary{cursor:pointer;font-size:12px;color:var(--accent)}
+.message .continueRead{display:block;margin:8px 0 0}
 .inlineError,#chatError{color:#873b2d;font-size:12px;margin-top:8px;line-height:1.55}
 .probeBtn{margin:14px 0 3px;font-size:12px}
 .upgradeLink{padding:8px 12px;border-radius:8px;font-size:13px;text-decoration:none}#upgrade p{margin-top:10px}

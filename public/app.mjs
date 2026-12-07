@@ -7,7 +7,9 @@ const escapeSeg = encodeURIComponent;
 const paperPath = id => '/api/papers/' + escapeSeg(id);
 let papers=[], current=null, reader=null, annotations=[], messages=[], selection=null, chatQuote=null, editingNote=null, area=false, seq=0, pageTimer=0, pendingPage=null, toastTimer=0, settings={}, busyChats=new Set();
 let textIndex=null;
-let scopeAfterFocus=null;
+let checkedSettings=false;
+let pendingFullRead=null;
+let resumeCancelButton=null;
 const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=String(text);if(cls)e.className=cls;return e;};
 function button(text,cls,fn){const e=el('button',text,cls);e.type='button';e.addEventListener('click',fn);return e;}
 function hint(msg,time=4200){if(!msg)return;$('toast').textContent=msg;$('toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>{$('toast').hidden=true;},time);}
@@ -27,23 +29,42 @@ const choices=chatOptions({api,onChange:syncSend});
 function latestReply(){if(messages.length&&!$('chatPane').hidden)requestAnimationFrame(()=>{const box=$('history');box.scrollTop=box.scrollHeight;});}
 function setTab(name){const n=name==='notes';$('notesPane').hidden=!n;$('chatPane').hidden=n;$('notesTab').setAttribute('aria-selected',String(n));$('chatTab').setAttribute('aria-selected',String(!n));choices.show(!n);if(!n)latestReply();}
 function syncSend(){
- const scope=$('chatScope'),busy=current&&busyChats.has(current.id),focused=!!chatQuote,selected=!!chatQuote?.quote;
- if(focused){if(scopeAfterFocus===null)scopeAfterFocus=scope.value||'document';scope.value='related';}
- else if(scopeAfterFocus!==null){scope.value=scopeAfterFocus;scopeAfterFocus=null;}
- const whole=scope.value!=='related'&&!focused;
- scope.disabled=!current||busy||focused;
+ const picker=$('chatScope'),busy=!!current&&busyChats.has(current.id),selected=!!chatQuote?.quote;
+ if(!picker.value)picker.value='auto';
+ const scope=picker.value,limited=scope==='related',automatic=scope==='auto',resume=!!pendingFullRead&&pendingFullRead.id===current?.id;
+ // A quote/page is a reading anchor, not consent to expand (or narrow) the
+ // selected permission. New auto requests must never reach an old service.
+ const capable=limited||(automatic?settings.agenticPaperChat===true:settings.documentChat===true&&(!resume||settings.agenticPaperChat===true));
  const phase=textIndex?.phase,total=textIndex?.total||0,indexed=textIndex?.indexed||0;
- const gate=whole&&(!settings.documentChat||!['ready','partial'].includes(phase));
- $('scopeStatus').textContent=!current?'请先打开文献。':selected?'仅发送引用选段；其他正文不会发送。'
-   :focused?'以引用页为重点，只发送本页及少量相关原文，不发送图片。取消引用可恢复整篇问答。'
-   :!whole?'仅发送当前页及少量相关片段；不发送全文。'
-   :!settings.documentChat?'全文问答需要新版服务；请重启 PaperDesk，或改选“当前页及相关片段”。'
-   :phase==='failed'?'全文索引不可用。可重新打开文献重试，或改选“当前页及相关片段”。'
-   :!['ready','partial'].includes(phase)?'正在本机准备全文索引'+(total?'（'+indexed+'/'+total+' 页）':'')+'；就绪后可发送。'
-   :(phase==='partial'?'部分页面提取失败（已索引 '+indexed+'/'+total+' 页），仅可使用可读文字。':'已索引 '+indexed+' 页。')+(scope.value==='thorough'?'将使用全部可读文字；长文会先确认分段请求次数。':'短文发送完整文字；长文跨页检索或取样。如需逐字覆盖，请选“逐段通读”。');
- $('send').disabled=!current||busy||gate||!choices.canSend();$('send').textContent=busy?'正在回答…':'发送问题';
+ const needsUnmark=scope==='thorough'&&selected&&!resume;
+ const partial=!!current&&capable&&!limited&&!needsUnmark&&phase==='partial'&&indexed>0;
+ const allow=$('allowPartialIndex');if(!partial)allow.checked=false;
+ allow.disabled=busy;$('partialIndexRow').hidden=!partial;
+ if(resumeCancelButton)resumeCancelButton.disabled=busy;
+ const gate=!capable||needsUnmark||(!limited&&phase!=='ready'&&!(partial&&allow.checked));
+ picker.disabled=!current||busy;
+ $('limitedScope').textContent=selected?'仅发送这段选中文字':'仅发送当前页及相关片段';
+ const prepared=phase==='partial'?'已有 '+indexed+'/'+total+' 页完成索引，其余页不可查。':'';
+ const readyInfo=automatic?(selected?'选段是提问起点，模型也可查阅本篇其他页。':chatQuote?'以标记页为起点，模型也可查阅本篇其他页。':'模型可自行在本篇搜索、翻页取证，不受当前页限制。')+'可能产生多次模型请求。':resume?'点击发送后会重新从头阅读，长文先确认预计请求次数。':'将使用全部可读正文；长文会先确认分段请求次数。';
+ $('scopeStatus').textContent=!current?'请先打开文献。'
+   :limited?(selected?'只发送你的问题和这段选中文字，不查其他原文。':'只发送本页和少量相关摘录，模型不能追加查阅。')
+   :!checkedSettings?'正在确认本机服务的查阅能力…'
+   :!capable?'当前服务不支持'+(automatic?'模型按需查阅':'逐段通读')+'。请停止并重新启动 PaperDesk，然后刷新本页。'
+   :needsUnmark?'要围绕这个选段查阅全篇，请选“由模型按需查阅”；要逐段通读，请先移除标记。'
+   :phase==='failed'||(phase==='partial'&&!indexed)?'未能建立可用的论文索引。请重新打开文献重试；图片扫描件需先做 OCR。'
+   :!['ready','partial'].includes(phase)?'正在本机准备全文索引'+(total?'（'+indexed+'/'+total+' 页）':'')+'，就绪后可发送。'
+   :prepared+readyInfo;
+ $('send').disabled=!current||busy||gate||!choices.canSend();$('send').textContent=busy?(automatic?'正在查阅并回答…':'正在回答…'):'发送问题';
 }
 function coverageCaption(c){
+ if(c.mode==='auto'){
+   const count=Array.isArray(c.sourcePages)?c.sourcePages.length:c.sourcePages;
+   const sent=c.fullTextRead===true?'已向模型提供全部可读正文（'+c.readablePages+' 页）':count?'本次提供了来自 '+count+' 页的原文'+(c.completePages>0?'，其中 '+c.completePages+' 页提供了整页文字':'片段'):'本次没有可核对页码的原文';
+   const index=c.indexedPages<c.totalPages?'；仅 '+c.indexedPages+'/'+c.totalPages+' 页已索引':'';
+   const blank=c.readablePages<c.indexedPages?'；'+(c.indexedPages-c.readablePages)+' 个已索引页无可读文字':'';
+   const limit=c.limited?(c.fullTextRead?'；已到本次查阅上限':'；已到本次查阅上限，未能通读全文'):'';
+   return '按需查阅 · '+sent+' · '+c.requests+' 次模型请求'+(c.protocol==='text'?'（文本指令兼容模式）':'')+index+blank+limit;
+ }
  if(c.indexedPages<c.totalPages)return '仅基于部分索引 · 已索引 '+c.indexedPages+'/'+c.totalPages+' 页，其中 '+c.readablePages+' 页有可读文字；本次使用 '+c.sourcePages+' 页'+(c.mode==='thorough'?'（逐段阅读，'+c.requests+' 次模型请求）':c.mode==='overview'||c.mode==='retrieved'?'（摘录）':'')+'。未索引的页面不在本次回答范围内。';
  const prefix={full:'已发送全部可读正文',thorough:'已逐段阅读全部可读正文',overview:'全文分段取样（非逐字全文）',retrieved:'全文检索摘录（非逐字全文）',pages:'已发送指定页的可读正文'}[c.mode];
  return prefix?prefix+' · '+(c.mode==='thorough'?'分段覆盖 ':'本次发送 ')+c.sourcePages+'/'+c.readablePages+' 个可读页'+(c.readablePages<c.totalPages?'（文献共 '+c.totalPages+' 页）':'')+(c.mode==='thorough'?' · '+c.requests+' 次模型请求':''):'';
@@ -134,17 +155,42 @@ function renderNotes(){const box=$('annotations');box.replaceChildren();$('noteC
  }}
 function focusNote(a){if(!a?.id)return;setTab('notes');const node=[...$('annotations').children].find(c=>c.dataset.note===a.id);if(node){node.scrollIntoView({block:'nearest'});node.classList.add('noteFocus');setTimeout(()=>node.classList.remove('noteFocus'),1000);}}
 function appendAnswer(node,txt,sources=[]){const known=new Set(sources.map(s=>Number(s.page)));const r=/\[p\.(\d+)\]/gi;let start=0;let m;while((m=r.exec(txt))){node.append(document.createTextNode(txt.slice(start,m.index)));const page=Number(m[1]);if(known.has(page)){node.append(button('第 '+page+' 页','cite',()=>goPage(page)));}else node.append(document.createTextNode(m[0]));start=r.lastIndex;}node.append(document.createTextNode(txt.slice(start)));}
-function renderChat(){const box=$('history');box.replaceChildren();if(!messages.length)box.append(el('p','可试问：“核心方法是什么？实验对照在哪一页？”','quiet'));
- for(const m of messages){const as=m.role==='assistant', item=el('article',null,'message '+(as?'assistant':'user'));item.append(el('strong',as?'论文助手':'我'));if(as&&m.model)item.append(el('small',m.model+' · '+effortLabel(m.effort||'auto'),'replyModel'));const p=el('p');if(as)appendAnswer(p,String(m.content||''),m.sources||[]);else p.textContent=m.content||'';item.append(p);
+function clearFullRead({restoreScope=true,restoreDraft=false}={}){
+ const setup=pendingFullRead;if(!setup)return;
+ pendingFullRead=null;
+ if(restoreScope)$('chatScope').value=setup.priorScope;
+ if(restoreDraft){$('question').value=setup.draft;chatQuote=setup.priorAnchor;}
+}
+function prepareFullRead(id,user){
+ if(current?.id!==id||user?.role!=='user'||!user.content||busyChats.has(id))return;
+ if(settings.agenticPaperChat!==true||settings.documentChat!==true){hint('逐段通读需要新版服务，请重启 PaperDesk 后刷新。');return;}
+ const prior=pendingFullRead;
+ pendingFullRead={id,priorScope:prior?.priorScope||$('chatScope').value,draft:prior?prior.draft:$('question').value,priorAnchor:prior?prior.priorAnchor:chatQuote};
+ chatQuote=Number.isSafeInteger(user.page)&&user.page>0?{page:user.page,quote:typeof user.quote==='string'?user.quote:''}:null;
+ $('chatScope').value='thorough';$('question').value=user.content;$('allowPartialIndex').checked=false;
+ inlineError('chatError');renderChat();$('question').focus();
+ hint('已填入原问题。点击“发送问题”才会发起通读，长文会先显示预计请求次数。');
+}
+function renderChat(){const box=$('history');box.replaceChildren();if(!messages.length)box.append(el('p','可试问：“作者用哪个实验验证了这个结论？”','quiet'));
+ for(const [i,m] of messages.entries()){const as=m.role==='assistant', item=el('article',null,'message '+(as?'assistant':'user'));item.append(el('strong',as?'论文助手':'我'));if(as&&m.model)item.append(el('small',m.model+' · '+effortLabel(m.effort||'auto'),'replyModel'));const p=el('p');if(as)appendAnswer(p,String(m.content||''),m.sources||[]);else p.textContent=m.content||'';item.append(p);
  if(as&&m.coverage)item.append(el('strong',coverageCaption(m.coverage),'replyScope'));
- if(as&&m.sources?.length){const det=el('details'),sum=el('summary',m.coverage?.mode==='thorough'?'核对分段笔记引用的原文':'查看本次使用的原文');det.append(sum);for(const s of m.sources){const b=button('第 '+s.page+' 页','cite',()=>goPage(s.page));det.append(b,el('blockquote',s.excerpt||''));}item.append(det);}box.append(item);}
- syncSend();
- const badge=$('quoteBadge');badge.hidden=!chatQuote;badge.replaceChildren();if(chatQuote){badge.append(el('p',chatQuote.quote?'仅引用第 '+chatQuote.page+' 页选段：'+chatQuote.quote.slice(0,70):'阅读位置：第 '+chatQuote.page+' 页（不发送框选图片）。','muted small'),button('取消引用','smallBtn',()=>{chatQuote=null;renderChat();}));}}
+ if(as&&m.sources?.length){const det=el('details'),sum=el('summary',m.coverage?.mode==='thorough'?'核对分段笔记引用的原文':m.coverage?.mode==='auto'?'查看模型查阅过的页码和逐页摘录':'查看本次发给模型的原文');det.append(sum);for(const s of m.sources){const b=button('第 '+s.page+' 页','cite',()=>goPage(s.page));det.append(b,el('blockquote',s.excerpt||''));}item.append(det);}
+ const previous=messages[i-1],id=current?.id;
+ if(as&&id&&previous?.role==='user'&&m.coverage?.mode==='auto'&&m.coverage.canContinueFullRead===true&&m.coverage.fullTextRead!==true){
+   item.append(button('用这个问题继续逐段通读','smallBtn continueRead',()=>prepareFullRead(id,previous)));
+ }
+ box.append(item);}
+ resumeCancelButton=null;syncSend();
+ const badge=$('quoteBadge');badge.hidden=!chatQuote&&!pendingFullRead;badge.replaceChildren();
+ if(chatQuote)badge.append(el('p',chatQuote.quote?'提问起点 · 第 '+chatQuote.page+' 页选段：'+chatQuote.quote.slice(0,70):'提问起点 · 第 '+chatQuote.page+' 页（只用文字，不发送框选图片）。','muted small'));
+ if(pendingFullRead){resumeCancelButton=button('取消这次通读','smallBtn',()=>{if(!busyChats.has(current?.id)){clearFullRead({restoreDraft:true});renderChat();}});resumeCancelButton.disabled=busyChats.has(current?.id);badge.append(resumeCancelButton);}
+ else if(chatQuote)badge.append(button('移除标记','smallBtn',()=>{chatQuote=null;renderChat();}));}
 function updateControls(){for(const id of ['pageNote','exportBtn','question'])$(id).disabled=!current;$('area').disabled=!current||current.kind==='text';inlineError('chatError');renderChat();latestReply();}
-function resetView(){clearTimeout(pageTimer);pendingPage=null;const old=reader;reader=null;current=null;seq++;try{old?.destroy();}catch{}$('question').value='';annotations=[];messages=[];chatQuote=null;resetComposer();$('welcome').hidden=false;$('document').hidden=true;$('reader').replaceChildren();drawPapers();renderNotes();updateControls();try{localStorage.removeItem('paperdesk.last');}catch{}}
+function resetView(){clearTimeout(pageTimer);pendingPage=null;const old=reader;reader=null;current=null;seq++;try{old?.destroy();}catch{}clearFullRead();$('question').value='';annotations=[];messages=[];chatQuote=null;resetComposer();$('welcome').hidden=false;$('document').hidden=true;$('reader').replaceChildren();drawPapers();renderNotes();updateControls();try{localStorage.removeItem('paperdesk.last');}catch{}}
 async function openPaper(id){if(!id)return;if(current?.id===id&&reader?.pageCount)return;const token=++seq,state=await api(paperPath(id)+'/state');if(seq!==token)return;
- flushPage();try{reader?.destroy();}catch{}reader=null;$('question').value='';$('reader').replaceChildren();current=state.paper||papers.find(p=>p.id===id);if(!current)throw Error('无法读取论文条目');annotations=state.annotations||[];messages=state.messages||[];chatQuote=null;resetComposer();
- textIndex={phase:current.kind==='text'?'ready':'loading',indexed:state.indexedPages?.length||0,total:state.pageCount||0};
+ flushPage();try{reader?.destroy();}catch{}reader=null;clearFullRead();$('question').value='';$('reader').replaceChildren();current=state.paper||papers.find(p=>p.id===id);if(!current)throw Error('无法读取论文条目');annotations=state.annotations||[];messages=state.messages||[];chatQuote=null;resetComposer();
+ $('allowPartialIndex').checked=false;
+ textIndex={phase:current.kind==='text'?(state.pageCount&&state.indexedPages?.length<state.pageCount?'partial':'ready'):'loading',indexed:state.indexedPages?.length||0,total:state.pageCount||0};
  $('welcome').hidden=true;$('document').hidden=false;$('docTitle').textContent=current.title;$('docType').textContent=current.kind==='text'?'TEXT / MARKDOWN':(current.sourceUrl?'IMPORTED PDF':'ORIGINAL PDF');
  const source=$('sourceLink');source.hidden=true;source.removeAttribute('href');if(current.sourceUrl){try{const u=new URL(current.sourceUrl);if(['https:','http:'].includes(u.protocol)&&!u.username&&!u.password){source.href=u.href;source.hidden=false;}}catch{}}
  drawPapers();renderNotes();updateControls();try{localStorage.setItem('paperdesk.last',id);}catch{}
@@ -204,24 +250,31 @@ $('area').onclick=()=>{if(!reader)return;area=!area;reader.setAreaMode(area);$('
 $('cancelNote').onclick=resetComposer;$('saveNote').onclick=guarded(async()=>{if(!current||!selection)return;const id=current.id,selected=selection;const note=$('noteBody').value.trim();if(!note&&!selected.quote&&!selected.rects.length)throw Error('请先写下这条页边笔记。');
  const body={...selected,note,color:$('noteColor').value}, path=paperPath(id)+'/annotations'+(editingNote?'/'+escapeSeg(editingNote.id):'');const res=await api(path,{method:editingNote?'PATCH':'POST',json:body});if(current?.id!==id)return;const a=res.annotation;
  annotations=[...annotations.filter(x=>x.id!==a.id),a];reader.setAnnotations(annotations);resetComposer();renderNotes();hint('已保存到本机。');});
-$('askSelection').onclick=()=>{if(!selection)return;chatQuote={page:selection.page,quote:selection.quote};setTab('chat');renderChat();$('question').focus();};
-$('chatScope').onchange=syncSend;
+$('askSelection').onclick=()=>{if(!selection)return;clearFullRead({restoreDraft:true});chatQuote={page:selection.page,quote:selection.quote};setTab('chat');renderChat();$('question').focus();};
+$('chatScope').onchange=()=>{clearFullRead({restoreScope:false});$('allowPartialIndex').checked=false;renderChat();};
+$('allowPartialIndex').onchange=syncSend;
 $('exportBtn').onclick=()=>{if(!current)return;const a=document.createElement('a');a.href=paperPath(current.id)+'/export';a.download=current.title+'.md';a.click();};
-$('send').onclick=guarded(async()=>{if(!current||!choices.canSend())return;const id=current.id,q=$('question').value.trim();if(!q){inlineError('chatError','请先输入问题。');$('question').focus();return;}if(busyChats.has(id))return;const quote=chatQuote,requested=choices.selection();busyChats.add(id);inlineError('chatError');syncSend();
- const scope=quote?'related':$('chatScope').value||'document',revision=settings.connectionRevision;
- const payload={question:q,page:quote?.page||filePage(),quote:quote?.quote||'',scope,expectedPages:textIndex?.total||undefined,allowPartial:textIndex?.phase==='partial',...requested};
+$('send').onclick=guarded(async()=>{if(!current||$('send').disabled||!choices.canSend())return;const id=current.id,q=$('question').value.trim();if(!q){inlineError('chatError','请先输入问题。');$('question').focus();return;}if(busyChats.has(id))return;const quote=chatQuote,requested=choices.selection();busyChats.add(id);inlineError('chatError');syncSend();
+ const scope=$('chatScope').value,revision=settings.connectionRevision,resume=scope==='thorough'&&pendingFullRead?.id===id?pendingFullRead:null;
+ const payload={question:q,page:quote?.page||(resume?undefined:filePage()),quote:resume?'':quote?.quote||'',scope,expectedPages:textIndex?.total||undefined,allowPartial:textIndex?.phase==='partial'&&$('allowPartialIndex').checked,...requested};
+ if(resume&&quote?.quote)payload.readFocus={page:quote.page,quote:quote.quote};
  const send=extra=>api(paperPath(id)+'/chat',{method:'POST',json:{...payload,...extra}});
  try{let res;try{res=await send();}catch(err){
    if(err.code!=='CONFIRM_FULL_READ'||!Number.isSafeInteger(err.requests))throw err;
-   if(current?.id!==id||settings.connectionRevision!==revision||!window.confirm(err.message))return;
+   if(current?.id!==id||settings.connectionRevision!==revision||(resume&&pendingFullRead!==resume)||!window.confirm(err.message))return;
    res=await send({confirmRequests:err.requests});
  }
- if(current?.id===id){messages=res.messages||[...messages,{role:'user',content:q},{role:'assistant',content:res.answer,sources:res.sources,coverage:res.coverage,...requested}];if(chatQuote===quote)chatQuote=null;if($('question').value.trim()===q)$('question').value='';latestReply();}}catch(err){if(current?.id===id)inlineError('chatError',err.message);}finally{busyChats.delete(id);if(current?.id===id)renderChat();}});
+ if(current?.id===id){
+   messages=res.messages||[...messages,{role:'user',content:q,page:payload.page,quote:quote?.quote},{role:'assistant',content:res.answer,sources:res.sources,coverage:res.coverage,...requested}];
+   if(resume&&pendingFullRead===resume){const edited=$('question').value.trim()!==q;clearFullRead({restoreDraft:!edited});if(edited&&chatQuote===quote)chatQuote=null;}
+   else if(!resume){if(chatQuote===quote)chatQuote=null;if($('question').value.trim()===q)$('question').value='';}
+   latestReply();
+ }}catch(err){if(current?.id===id)inlineError('chatError',err.message);}finally{busyChats.delete(id);if(current?.id===id){$('allowPartialIndex').checked=false;renderChat();}}});
 $('question').onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('send').click();}};
 const transport=transportControls({api,selection:()=>choices.selection()});
 const isLegacy=s=>s.keyStorage==='session'&&!s.connectionRevision;
 function useSettings(s,reset=false){
-  settings=s;transport.banner(s);choices.configure(isLegacy(s)?{...s,configured:false}:s,reset);
+  checkedSettings=true;settings=s;transport.banner(s);choices.configure(isLegacy(s)?{...s,configured:false}:s,reset);syncSend();
   if(isLegacy(s)){$('modelStatus').textContent='当前服务仍是旧版，升级后即可切换。';$('chatConnect').textContent='升级连接';$('chatConnect').hidden=false;}
 }
 $('settingsBtn').onclick=guarded(async()=>{

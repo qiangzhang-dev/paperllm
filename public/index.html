@@ -17,13 +17,14 @@
 <div class="inline" id="composer" hidden><strong id="selCaption"></strong><blockquote id="selText"></blockquote><label for="noteBody">我的笔记</label><textarea id="noteBody" rows="3" placeholder="写下理解、疑问，或只保存高亮…"></textarea><div class="actions"><select id="noteColor" aria-label="标记颜色"><option value="yellow">麦黄</option><option value="green">青绿</option><option value="blue">浅蓝</option><option value="pink">淡粉</option></select><button id="saveNote" class="primary">保存批注</button><button id="askSelection">问这段</button><button id="cancelNote">取消</button></div></div>
 <div class="subhead"><h3>已记批注 <span id="noteCount">0</span></h3><button id="exportBtn">导出 Markdown</button></div><div id="annotations" class="cards"></div></section>
 <section class="tabBody" id="chatPane" role="tabpanel" aria-labelledby="chatTab" hidden>
-  <div class="eyebrow">ASK THE PAPER</div><h2>向这篇文献提问</h2><p class="muted" id="chatInfo">发送问题时，所选范围的可读文字才会发往模型网关。</p>
+  <div class="eyebrow">ASK THE PAPER</div><h2>向这篇文献提问</h2><p class="muted" id="chatInfo">提问时才会把问题、文献信息和所查原文发给模型网关。不上传 PDF、图片或批注，也不自动附带聊天记录。</p>
   <div id="history"></div>
   <div class="chatCompose">
     <div id="quoteBadge" hidden></div>
-    <label for="chatScope">原文范围</label><select id="chatScope" aria-describedby="scopeStatus"><option value="document" selected>整篇文献 · 自动（单次请求）</option><option value="thorough">逐段通读 · 长文可能多次请求</option><option value="related">当前页及相关片段</option></select>
+    <label for="question">你的问题</label><textarea id="question" rows="3" placeholder="直接问，比如：这个方法在哪些实验条件下不适用？"></textarea>
+    <label for="chatScope">模型可查阅的范围</label><select id="chatScope" aria-describedby="scopeStatus"><option value="auto" selected>当前论文 · 由模型按需查阅</option><option id="limitedScope" value="related">仅发送当前页及相关片段</option><option value="thorough">逐段通读全部可读正文</option></select>
     <p id="scopeStatus" class="muted small" role="status"></p>
-    <label for="question">关于这篇论文的问题</label><textarea id="question" rows="3" placeholder="这个方法为什么有效？请用原文解释。"></textarea>
+    <label class="check" id="partialIndexRow" hidden><input id="allowPartialIndex" type="checkbox">允许这次只使用已索引的页面</label>
     <div class="chatOptions">
       <div><label for="chatModel">模型</label><select id="chatModel" disabled><option>尚未配置连接</option></select></div>
       <div><label for="chatEffort">推理强度</label><select id="chatEffort" disabled><option value="auto">自动</option></select></div>

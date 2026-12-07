@@ -6,6 +6,7 @@ const test=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
 const {setTimeout:sleep}=require('node:timers/promises');
 const {createServer}=require('../server.cjs');
+const {readTurn,toolCall,finalText}=require('./model-wire.cjs');
 class Element{
   constructor(tag){this.tagName=tag;this.hidden=false;this.disabled=false;this.value='';this.dataset={};this.listeners=new Map();this.children=[];this.attrs={};this.classList={add(){},remove(){}};}
   get textContent(){return this.children.map(c=>typeof c==='string'?c:c.textContent).join('');}
@@ -14,16 +15,16 @@ class Element{
   replaceChildren(...nodes){this.children=nodes;}
   setAttribute(k,v){this.attrs[k]=v;}
   removeAttribute(k){delete this.attrs[k];delete this[k];}
-  after(){} before(){} remove(){} focus(){} contains(){return false;}
+  after(){} before(){} remove(){} focus(){} contains(node){return this===node||this.children.some(c=>c?.contains?.(node));}
   showModal(){this.open=true;} close(){this.open=false;}
   querySelector(){return new Element('div');}
   addEventListener(type,cb){this.listeners.set(type,[...(this.listeners.get(type)||[]),cb]);}
-  async fire(type){const e={preventDefault(){},target:this};await this['on'+type]?.(e);for(const cb of this.listeners.get(type)||[])await cb(e);}
+  async fire(type,detail={}){const e={preventDefault(){},target:this,...detail};await this['on'+type]?.(e);for(const cb of this.listeners.get(type)||[])await cb(e);}
   async click(){if(!this.disabled)await this.fire('click');}
 }
 function find(root,predicate){if(!root||typeof root!=='object')return null;if(predicate(root))return root;for(const c of root.children||[]){const n=find(c,predicate);if(n)return n;}return null;}
 function tempGlobal(t,k,v){const prev=Object.getOwnPropertyDescriptor(globalThis,k);Object.defineProperty(globalThis,k,{value:v,configurable:true,writable:true});t.after(()=>prev?Object.defineProperty(globalThis,k,prev):delete globalThis[k]);}
-async function harness(t,{remoteText='mock remote text',remoteReply,modelOrigin}={}){
+async function harness(t,{remoteText='mock remote text',remoteReply,modelOrigin,settingsView}={}){
  const html=await fs.readFile(path.join(__dirname,'../public/index.html'),'utf8'),ids=new Map();
  for(const m of html.matchAll(/<(\w+)\b([^>]*?\bid="([^"]+)"[^>]*)>/g)){assert.ok(!ids.has(m[3]));const n=new Element(m[1]);n.hidden=/\bhidden\b/.test(m[2]);n.disabled=/\bdisabled\b/.test(m[2]);ids.set(m[3],n);}
  const $=id=>{const n=ids.get(id);assert.ok(n,'missing element '+id);return n;};
@@ -36,11 +37,13 @@ async function harness(t,{remoteText='mock remote text',remoteReply,modelOrigin}
  await new Promise((resolve,reject)=>server.once('error',reject).listen(0,'127.0.0.1',resolve));
  t.after(async()=>{const closed=new Promise(r=>server.close(r));server.closeAllConnections();await closed;await fs.rm(dir,{recursive:true,force:true});});
  const origin='http://127.0.0.1:'+server.address().port,nativeFetch=globalThis.fetch;
- tempGlobal(t,'fetch',(route,opts)=>{
+ tempGlobal(t,'fetch',async(route,opts)=>{
    // The browser and local app share this process: only the explicitly started
    // loopback model may receive a provider request from the actual server.
    if(modelOrigin&&String(route).startsWith(modelOrigin+'/v1/'))return nativeFetch(route,opts);
-   assert.match(route,/^\/api\//);calls.push([opts?.method||'GET',route]);return nativeFetch(origin+route,opts);
+   assert.match(route,/^\/api\//);calls.push([opts?.method||'GET',route,...(/\/chat$/.test(route)?[JSON.parse(opts.body)]:[])]);
+   const response=await nativeFetch(origin+route,opts);
+   return settingsView&&response.ok&&route==='/api/settings'?Response.json(settingsView(await response.json())):response;
  });
  tempGlobal(t,'document',{getElementById:$,createElement:tag=>new Element(tag),createTextNode:s=>s,addEventListener:(k,cb)=>texts.set(k,cb),querySelectorAll:()=>[],body:new Element('body')});
  tempGlobal(t,'window',{addEventListener(){},getSelection(){return null;}});
@@ -91,7 +94,7 @@ test('file and paste controls upload local text, render literal pages, and prese
  const all=await store.listPapers(),linked=all.find(p=>p.title==='链接验收');assert.ok(linked);assert.equal(linked.sourceUrl,'https://example.test/readme.txt');assert.deepEqual(remote,['https://example.test/readme.txt']);
 });
 
-test('link import uses the paper heading and the ordinary chat composer reads all seven short pages while the reader stays on page one',async t=>{
+test('the ordinary composer and “ask this selection” let the model consult an unvisited page; a restrictive opt-in only sends the quote',async t=>{
  const title='Seven Observations on Rainfall', pageMarkers=Array.from({length:7},(_,i)=>`Observation-${i+1}: sample group ${String.fromCharCode(65+i)}`);
  const pages=pageMarkers.map((line,i)=>(i===0?'# '+title+'\n\n':'')+line+(i===6?'\nFinal measurement: 317 mm.':''));
  const seen=[];
@@ -100,10 +103,12 @@ test('link import uses the paper heading and the ordinary chat composer reads al
    if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture-reader'}]}));
    if(req.url!=='/v1/chat/completions'){res.statusCode=404;return res.end('{}');}
    const chunks=[];for await(const chunk of req)chunks.push(chunk);
-   const body=JSON.parse(Buffer.concat(chunks).toString('utf8')), input=JSON.parse(body.messages.at(-1).content);
-   seen.push(input);const result=input.evidence.find(x=>x.excerpt.includes('Final measurement:'));
+   const body=JSON.parse(Buffer.concat(chunks).toString('utf8')), {userText,outputs}=readTurn(body,false), input=JSON.parse(userText);
+   seen.push({body,input,outputs});
+   if(body.tools?.length&&!outputs.length)return res.end(JSON.stringify(toolCall(false,'last-sheet','read_pages',{start_page:input.paper.totalPages})));
+   const result=outputs.at(-1)?.value?.sources?.find(x=>x.excerpt.includes('Final measurement:'));
    const n=result&&/Final measurement: (\d+) mm/.exec(result.excerpt)?.[1];
-   res.end(JSON.stringify({choices:[{message:{content:n?`${n} mm [p.${result.page}]`:'No measurement supplied.'}}]}));
+   res.end(JSON.stringify(finalText(false,n?`${n} mm [p.${result.page}]`:input.evidence?.[0]?'Selected text [p.'+input.evidence[0].page+']':'No measurement supplied.')));
  });
  await new Promise((resolve,reject)=>model.once('error',reject).listen(0,'127.0.0.1',resolve));
  t.after(()=>{const closed=new Promise(resolve=>model.close(resolve));model.closeAllConnections();return closed;});
@@ -115,19 +120,103 @@ test('link import uses the paper heading and the ordinary chat composer reads al
  assert.match($('papers').textContent,new RegExp(title));assert.match(find($('reader'),e=>e.className==='textPageBody').textContent,/Observation-1:/);
  await $('settingsBtn').click();$('baseUrl').value=modelOrigin+'/v1';$('apiStyle').value='chat';await $('settingsForm').fire('submit');
  await $('chatTab').click();await until(()=>$('chatModel').value==='id:fixture-reader');
- $('question').value='请概括这篇文献。';await $('send').click();
- assert.equal(seen.length,1,$('chatError').textContent);const evidence=seen[0].evidence;
- for(const [i,marker] of pageMarkers.entries())assert.ok(evidence.some(x=>x.page===i+1&&x.excerpt.includes(marker)),'missing original page '+(i+1));
- assert.ok(!JSON.stringify(seen[0]).includes('ONLY_IN_ANOTHER_PAPER_X41'));
+ assert.equal($('chatScope').value,'auto');
+ $('question').value='最终观测到的降雨量是多少？';await $('send').click();
+ assert.equal(seen.length,2,$('chatError').textContent);
+ assert.equal(seen[0].input.paper.totalPages,7);assert.equal(seen[0].input.readingPage,1);
+ for(const marker of pageMarkers)assert.ok(!JSON.stringify(seen[0].body).includes(marker),'unsolicited '+marker);
+ assert.deepEqual(seen[1].outputs[0].value.sources.map(s=>s.page),[7]);
  assert.match($('history').textContent,/317 mm/);assert.match($('history').textContent,/第 7 页/);
- assert.match(find($('reader'),e=>e.className==='textPageBody').textContent,/Observation-1:/);
+ const pageBody=find($('reader'),e=>e.className==='textPageBody');
+ assert.match(pageBody.textContent,/Observation-1:/);
+ // Use the production text-reader selection listener and the same sidebar
+ // button as a mouse selection, rather than injecting a chat payload.
+ const quote='sample group A',selected={isCollapsed:false,rangeCount:1,anchorNode:pageBody,
+   getRangeAt:()=>({startContainer:pageBody,endContainer:pageBody}),toString:()=>quote,removeAllRanges(){}};
+ window.getSelection=()=>selected;
+ const scroller=find($('reader'),e=>e.className==='textReader');
+ async function focusQuote(){
+   await scroller.fire('keyup',{shiftKey:true});assert.equal($('selText').textContent,quote);
+   await $('askSelection').click();assert.equal($('chatScope').disabled,false);
+ }
+ await focusQuote();assert.equal($('chatScope').value,'auto');
+ $('question').value='这段提到的观测最后得到什么数值？';await $('send').click();
+ assert.equal(seen.length,4,$('chatError').textContent);
+ assert.equal(seen[2].input.focus.excerpt,quote);assert.equal(seen[2].input.focus.page,1);
+ assert.ok(!JSON.stringify(seen[2].body).includes(pageMarkers[0]),'a selection is a focus, not the entire current page');
+ assert.ok(!JSON.stringify(seen[2].body).includes('317 mm'));
+ assert.deepEqual(seen[3].outputs[0].value.sources.map(s=>s.page),[7]);
+ assert.match(pageBody.textContent,/Observation-1:/);
+ await focusQuote();$('chatScope').value='related';await $('chatScope').fire('change');
+ $('question').value='翻译这段。';await $('send').click();
+ assert.equal(seen.length,5,$('chatError').textContent);
+ assert.deepEqual(seen.at(-1).input,{question:'翻译这段。',evidence:[{page:1,excerpt:quote}]});
+ assert.equal(seen.at(-1).body.tools,undefined);assert.ok(!JSON.stringify(seen).includes('ONLY_IN_ANOTHER_PAPER_X41'));
  const cite=find($('history'),e=>e.tagName==='button'&&e.textContent==='第 7 页');assert.ok(cite);await cite.click();
- assert.match(find($('reader'),e=>e.className==='textPageBody').textContent,/Final measurement: 317 mm/);
- // An explicit "ask about this page" anchor has no text quote (page note or
- // PDF region). It must still constrain scope, even with the default picker.
- await $('pageNote').click();await $('askSelection').click();
- assert.equal($('chatScope').value,'related');assert.equal($('chatScope').disabled,true);
- $('question').value='这张图是什么意思？';await $('send').click();
- assert.equal(seen.length,2);assert.equal(seen[1].coverage,undefined);
- assert.equal(seen[1].evidence[0].page,7);assert.ok(seen[1].evidence.length<=4);assert.equal($('chatScope').value,'document');
+ assert.match(pageBody.textContent,/Final measurement: 317 mm/);
+});
+
+test('continue a limited full-paper request: prefill the original question and focus, respect cancellation and obtain confirmation before sending the long text',async t=>{
+ let count=0;
+ const focused='local selection to preserve',original='请结合这个选段解释整篇的依据。',privateOther='CANNOT_SEND_ANOTHER_PAPER';
+ const model=require('node:http').createServer(async(req,res)=>{
+   res.setHeader('content-type','application/json');
+   if(req.url==='/v1/models')return res.end(JSON.stringify({data:[{id:'fixture-reader'}]}));
+   const chunks=[];for await(const chunk of req)chunks.push(chunk);
+   const body=JSON.parse(Buffer.concat(chunks).toString('utf8')),input=JSON.parse(body.messages.at(-1).content);
+   const source=input.evidence[0];count++;
+   const content=input.section?JSON.stringify([{page:source.page,quote:source.excerpt.slice(0,25),note:'fixture note'}]):'Confirmed. [p.'+source.page+']';
+   res.end(JSON.stringify(finalText(false,content)));
+ });
+ await new Promise((resolve,reject)=>model.once('error',reject).listen(0,'127.0.0.1',resolve));
+ t.after(()=>{const done=new Promise(r=>model.close(r));model.closeAllConnections();return done;});
+ const modelOrigin='http://127.0.0.1:'+model.address().port;
+ const {$,store,calls}=await harness(t,{modelOrigin});
+ async function paste(title,text){
+   await $('importBtn').click();$('pasteBody').value=text;await $('pasteBody').fire('input');$('pasteTitle').value=title;await $('pasteForm').fire('submit');
+ }
+ await paste('Primary',focused+'\n'+'neutral detail. '.repeat(4100));
+ const [paper]=await store.listPapers();
+ // Persisted history is the UI input. Exercise resume after switching away
+ // and back, not a shortcut tightly coupled to the retrieval model mock.
+ await store.appendMessages(paper.id,[
+   {role:'user',content:original,page:1,quote:focused},{role:'assistant',content:'Unfinished.',sources:[],
+    coverage:{mode:'auto',requests:6,totalPages:paper.pageCount,indexedPages:paper.pageCount,readablePages:paper.pageCount,
+      sourcePages:[1],fullTextRead:false,limited:true,canContinueFullRead:true}},
+ ]);
+ await paste('Separate',privateOther);await find($('papers'),e=>e.dataset.paperId===paper.id).click();
+ await $('settingsBtn').click();$('baseUrl').value=modelOrigin+'/v1';$('apiStyle').value='chat';await $('settingsForm').fire('submit');
+ await $('chatTab').click();await until(()=>$('chatModel').value==='id:fixture-reader');
+ const resume=()=>find($('history'),e=>e.tagName==='button'&&e.className?.includes('continueRead'));
+ const chats=()=>calls.filter(([,route])=>route.endsWith('/chat'));
+ $('question').value='unsent draft';await resume().click();assert.equal(chats().length,0);
+ assert.equal($('question').value,original);assert.equal($('chatScope').value,'thorough');assert.match($('quoteBadge').textContent,/local selection to preserve/);
+ await find($('quoteBadge'),e=>e.tagName==='button'&&e.textContent.includes('取消')).click();
+ assert.equal($('question').value,'unsent draft');assert.equal($('chatScope').value,'auto');assert.equal(chats().length,0);
+ await resume().click();let confirmed=0;window.confirm=()=>{confirmed++;return false;};await $('send').click();
+ assert.equal(confirmed,1,$('chatError').textContent);assert.equal(count,0);assert.equal(chats().length,1);
+ const request=chats()[0][2];assert.equal(request.question,original);assert.equal(request.scope,'thorough');
+ assert.equal(request.quote,'');assert.deepEqual(request.readFocus,{page:1,quote:focused});
+ window.confirm=()=>{confirmed++;return true;};await $('send').click();
+ assert.equal(confirmed,2,$('chatError').textContent);assert.equal(count,chats().at(-1)[2].confirmRequests);
+ assert.ok(count>1);assert.equal($('chatScope').value,'auto');assert.equal($('quoteBadge').hidden,true);
+ assert.ok(!JSON.stringify(chats()).includes(privateOther));assert.match($('history').textContent,/Confirmed\./);
+});
+
+test('a newer reader never posts automatic or focused-auto questions to a server without on-demand reading capability',async t=>{
+ const model=require('node:http').createServer((req,res)=>{
+   res.writeHead(200,{'Content-Type':'application/json'});res.end(JSON.stringify({data:[{id:'fixture-reader'}]}));
+ });
+ await new Promise((resolve,reject)=>model.once('error',reject).listen(0,'127.0.0.1',resolve));
+ t.after(()=>{const ended=new Promise(r=>model.close(r));model.closeAllConnections();return ended;});
+ const modelOrigin='http://127.0.0.1:'+model.address().port;
+ const {$,calls}=await harness(t,{modelOrigin,settingsView:s=>{const {agenticPaperChat,...legacy}=s;return legacy;}});
+ await $('welcomeImport').click();$('pasteBody').value='An indexed but private page.';await $('pasteBody').fire('input');await $('pasteForm').fire('submit');
+ await $('settingsBtn').click();$('baseUrl').value=modelOrigin+'/v1';$('apiStyle').value='chat';await $('settingsForm').fire('submit');
+ await $('chatTab').click();await until(()=>$('chatModel').value==='id:fixture-reader');
+ const blocked=async()=>{
+   assert.equal($('chatScope').value,'auto');assert.equal($('send').disabled,true);assert.match($('scopeStatus').textContent,/不支持|重启/);
+   $('question').value='Read it';await $('send').fire('click');assert.ok(!calls.some(([,route])=>route.endsWith('/chat')));
+ };
+ await blocked();await $('pageNote').click();await $('askSelection').click();await blocked();
 });

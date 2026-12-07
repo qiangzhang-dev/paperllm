@@ -146,7 +146,7 @@ test('retrieves current and relevant pages without uploading arbitrary text; foc
   assert.deepEqual(chooseSources(long,'这张图是什么意思？',50,'').map(r=>r.page),[50]);
 });
 
-test('document scope waits for the full index, includes unread pages and never sends other papers or broadens a quote', async t => {
+test('explicit legacy document scope waits for the complete index and eagerly sends short papers; quotes stay isolated', async t => {
   const r = await rig(t), q = {question:'总结整篇论文。',page:1,scope:'document',expectedPages:3};
   await r.settings({baseUrl:r.provider,model:'reader'});
   await json(r.base,'/api/papers/text','POST',{filename:'other.txt',text:'OTHER_LIBRARY_SENTINEL'});

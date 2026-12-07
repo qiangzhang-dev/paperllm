@@ -8,6 +8,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { createServer } = require('../server.cjs');
+const { readTurn, toolCall, finalText } = require('./model-wire.cjs');
 
 const LOOPBACK = '127.0.0.1';
 const FAKE_KEY = 'paperdesk-fixture-only'; // Deliberately public: never use a real provider credential here.
@@ -21,11 +22,14 @@ function fixturePort(value, fallback) {
   return n;
 }
 
-function answerFor(question, evidence) {
+function isComparison(question) {
   const q = String(question || '').normalize('NFKC').toLowerCase();
   const both = /\bcondition\s*a\b/i.test(q) && /\b(?:condition\s*b|(?:and|vs\.?|versus)\s*b)\b|(?:和|与)\s*b\b|\/\s*b\b/i.test(q);
   const asksCounts = /正确率|答对|正确(?:答案|题数|数)|(?:提高|提升|改善).{0,8}(?:多少|幅度)|(?:correct answers?|accuracy|percentage points?|how many more)/i.test(q);
-  if (!both && !asksCounts) return '验收模拟模型只回答样例中 Condition A 与 Condition B 的正确题数或正确率；这次问题不在该范围内。';
+  return both || asksCounts;
+}
+function answerFor(question, evidence) {
+  if (!isComparison(question)) return '验收模拟模型只回答样例中 Condition A 与 Condition B 的正确题数或正确率；这次问题不在该范围内。';
   const text = (Array.isArray(evidence) ? evidence : [])
     .filter(e => e && Number(e.page) === 2 && typeof e.excerpt === 'string')
     .map(e => e.excerpt.normalize('NFKC').replace(/\s+/gu, ' ')).join(' ');
@@ -89,20 +93,22 @@ function mockModel() {
         if (!EFFORTS.has(effort)) { json(res, 400, { error: { message: 'Invalid fixture reasoning effort' } }); return; }
         if (responses) selected.reasoning = { effort }; else selected.reasoning_effort = effort;
       }
-      const users = Array.isArray(payload.messages) ? payload.messages.filter(m => m?.role === 'user') : [];
-      const text = responses ? payload.input : users.at(-1)?.content;
-      const test = text === 'Reply with OK.';
-      const input = test ? null : JSON.parse(text);
-      const content = test ? 'OK' : answerFor(input.question, input.evidence);
+      const {userText, outputs} = readTurn(payload, responses);
+      const test = userText === 'Reply with OK.';
+      const input = test ? null : JSON.parse(userText);
       record('POST', req.url, test ? 'test' : 'paper', selected);
       const id = 'local-e2e-fixture-' + seq;
-      if (responses) {
-        json(res, 200, { id, object: 'response', model: payload.model, status: 'completed',
-          output: [{ id: id + '-message', type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text: content }] }] });
-      } else {
-        json(res, 200, { id, object: 'chat.completion', model: payload.model,
-          choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }] });
+      let result;
+      if (!test && Array.isArray(payload.tools) && isComparison(input.question)) {
+        if (!outputs.length) result = toolCall(responses, 'lookup-' + seq, 'search_paper', {query:'Condition B'});
+        else if (outputs.at(-1).id.startsWith('lookup-')) {
+          const hit = outputs.at(-1).value.sources?.find(s => /condition\s+B\s*:/i.test(s.excerpt));
+          if (hit) result = toolCall(responses, 'read-' + seq, 'read_pages', { start_page:hit.page });
+        }
       }
+      const evidence = outputs.length ? outputs.at(-1).value.sources : input?.evidence;
+      result ||= finalText(responses, test ? 'OK' : answerFor(input.question, evidence));
+      json(res,200,{id,model:payload.model,...result});
     } catch { if (!res.headersSent) json(res, 400, { error: { message: 'Invalid fixture request' } }); }
   });
 }
@@ -155,7 +161,7 @@ async function start() {
     '本机模拟 API Base URL：' + modelUrl + '/v1',
     '仅使用假 Key：' + FAKE_KEY + '（不要输入真实密钥）。',
     '可发现模型：' + MODELS.join('、') + '；同时支持 Chat Completions 和 Responses。',
-    '导入两页样例后可问：「比较第 2 页 Condition A 和 Condition B 的结果」。',
+    '导入两页样例，在第 1 页选中一段并提问：「比较 Condition A 和 Condition B 的正确率」。默认按需检索、读取第 2 页后回答。',
     '检查上游选择：Invoke-RestMethod -Uri ' + modelUrl + REQUESTS_PATH + " -Headers @{ Authorization = 'Bearer " + FAKE_KEY + "' } | ConvertTo-Json -Depth 6",
     '临时数据目录：' + dataDir,
   ].join('\n'));
