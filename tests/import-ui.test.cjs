@@ -156,6 +156,25 @@ test('the ordinary composer and “ask this selection” let the model consult a
  assert.match(pageBody.textContent,/Final measurement: 317 mm/);
 });
 
+test('selecting text does not change the active panel; explicit note actions still open the composer',async t=>{
+ const {$}=await harness(t);
+ await $('importBtn').click();$('pasteBody').value='A selectable sentence on the first page.';await $('pasteBody').fire('input');$('pasteTitle').value='Selection panel';await $('pasteForm').fire('submit');
+ await $('chatTab').click();assert.equal($('chatPane').hidden,false);assert.equal($('notesPane').hidden,true);
+ const pageBody=find($('reader'),e=>e.className==='textPageBody');
+ const quote='selectable sentence',selected={isCollapsed:false,rangeCount:1,anchorNode:pageBody,
+   getRangeAt:()=>({startContainer:pageBody,endContainer:pageBody}),toString:()=>quote,removeAllRanges(){}};
+ window.getSelection=()=>selected;
+ const scroller=find($('reader'),e=>e.className==='textReader');
+ await scroller.fire('keyup',{shiftKey:true});
+ assert.equal($('selText').textContent,quote);
+ assert.equal($('chatPane').hidden,false,'a text selection must leave the active Q&A panel open');
+ assert.equal($('notesPane').hidden,true,'a text selection must not switch to the notes panel');
+ await $('pageNote').click();
+ assert.equal($('chatPane').hidden,true,'the explicit page-note action may switch panels');
+ assert.equal($('notesPane').hidden,false);
+ assert.equal($('composer').hidden,false);
+});
+
 test('continue a limited full-paper request: prefill the original question and focus, respect cancellation and obtain confirmation before sending the long text',async t=>{
  let count=0;
  const focused='local selection to preserve',original='请结合这个选段解释整篇的依据。',privateOther='CANNOT_SEND_ANOTHER_PAPER';

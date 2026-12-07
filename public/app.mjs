@@ -100,7 +100,11 @@ document.addEventListener('visibilitychange',()=>{if(document.visibilityState===
 window.addEventListener('pagehide',()=>flushPage(true));
 function filePage(){return reader?.page||current?.lastPage||1;}
 function resetComposer(){selection=null;editingNote=null;area=false;reader?.setAreaMode?.(false);$('area').setAttribute('aria-pressed','false');$('composer').hidden=true;$('noteBody').value='';$('noteColor').value='yellow';reader?.clearSelection?.();}
-function showSelection(sel,edit=null){if(!sel||!current)return;setTab('notes');selection={page:sel.page,quote:sel.quote||'',rects:sel.rects||[],kind:sel.kind};editingNote=edit;area=false;reader?.setAreaMode?.(false);$('area').setAttribute('aria-pressed','false');$('composer').hidden=false;$('selCaption').textContent='第 '+sel.page+' 页 · '+(edit?'编辑批注':sel.quote?'选段':sel.rects?.length?'框选区域':'页边笔记');$('selText').textContent=sel.quote||'';$('selText').hidden=!sel.quote;$('noteBody').value=edit?.note||'';$('noteColor').value=edit?.color||'yellow';$('askSelection').textContent=sel.quote?'问这段':'结合本页提问';$('askSelection').disabled=false;}
+// A reader selection is only a focus for the next action.  It must not
+// unexpectedly replace the panel the reader is using (for example, selecting
+// text while asking a question should leave the Q&A pane open).  Explicit
+// note actions still use the default switchTab=true to open the composer.
+function showSelection(sel,edit=null,switchTab=true){if(!sel||!current)return;if(switchTab)setTab('notes');selection={page:sel.page,quote:sel.quote||'',rects:sel.rects||[],kind:sel.kind};editingNote=edit;area=false;reader?.setAreaMode?.(false);$('area').setAttribute('aria-pressed','false');$('composer').hidden=false;$('selCaption').textContent='第 '+sel.page+' 页 · '+(edit?'编辑批注':sel.quote?'选段':sel.rects?.length?'框选区域':'页边笔记');$('selText').textContent=sel.quote||'';$('selText').hidden=!sel.quote;$('noteBody').value=edit?.note||'';$('noteColor').value=edit?.color||'yellow';$('askSelection').textContent=sel.quote?'问这段':'结合本页提问';$('askSelection').disabled=false;}
 function goPage(n){const page=Number(n);if(reader&&Number.isInteger(page)&&page>=1&&page<=reader.pageCount)reader.goToPage(page);}
 
 // Plain text stays text: do not interpret imported Markdown, tags or links
@@ -195,14 +199,14 @@ async function openPaper(id){if(!id)return;if(current?.id===id&&reader?.pageCoun
  const source=$('sourceLink');source.hidden=true;source.removeAttribute('href');if(current.sourceUrl){try{const u=new URL(current.sourceUrl);if(['https:','http:'].includes(u.protocol)&&!u.username&&!u.password){source.href=u.href;source.hidden=false;}}catch{}}
  drawPapers();renderNotes();updateControls();try{localStorage.setItem('paperdesk.last',id);}catch{}
  if(current.kind==='text'){
-   try{const textState=await api(paperPath(id)+'/text');if(seq!==token)return;reader=textReader(textState.pages||[],state.lastPage||current.lastPage||1,(page,total)=>{if(seq!==token)return;current.lastPage=page;current.pageCount=total;clearTimeout(pageTimer);pendingPage={id,page,total};pageTimer=setTimeout(flushPage,160);},s=>{if(seq===token)showSelection(s);});reader.setAnnotations(annotations);
+   try{const textState=await api(paperPath(id)+'/text');if(seq!==token)return;reader=textReader(textState.pages||[],state.lastPage||current.lastPage||1,(page,total)=>{if(seq!==token)return;current.lastPage=page;current.pageCount=total;clearTimeout(pageTimer);pendingPage={id,page,total};pageTimer=setTimeout(flushPage,160);},s=>{if(seq===token)showSelection(s,null,false);});reader.setAnnotations(annotations);
      if(current.titleSource==='filename')await saveDetectedTitle(id,titleFromText(textState.pages?.[0]?.text||'')).catch(()=>{});
    }catch(e){if(seq===token)hint('文本未能打开：'+(e.message||e),8000);}return;
  }
  const {PdfReader}=await import('./reader.mjs');if(seq!==token)return;
  const viewer=new PdfReader($('reader'),{
  onPage:(page,total)=>{if(seq!==token)return;current.lastPage=page;current.pageCount=total;clearTimeout(pageTimer);pendingPage={id,page,total};pageTimer=setTimeout(flushPage,160);},
- onSelection:s=>{if(seq===token&&s)showSelection(s);},onAnnotationClick:a=>{if(seq===token)focusNote(a);},
+ onSelection:s=>{if(seq===token&&s)showSelection(s,null,false);},onAnnotationClick:a=>{if(seq===token)focusNote(a);},
  onIndexed:async pages=>{if(Array.isArray(pages)&&pages.length)await api(paperPath(id)+'/text',{method:'POST',json:{pages}});},
  onIndexProgress:progress=>{if(seq===token){textIndex=progress;syncSend();}},
  onStatus:m=>{if(seq===token&&m)hint(String(m),6500);}});
