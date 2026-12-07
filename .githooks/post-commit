@@ -1,0 +1,29 @@
+#!/bin/sh
+# Opt-in, repo-local, committed main only. Never stage work or guess a remote.
+[ "$(git config --local --bool --get paperdesk.syncAfterCommit)" = true ] || exit 0
+[ "$(git symbolic-ref --quiet --short HEAD)" = main ] || exit 0
+[ "$(git config --local --get branch.main.remote)" = origin ] || exit 0
+[ "$(git config --local --get branch.main.merge)" = refs/heads/main ] || exit 0
+candidate=$(git rev-parse --verify HEAD) || exit 0
+# No tags, no --force and no background retry. Ask the operator to reconcile
+# once if the upstream has diverged, the tree is dirty or a test did not pass.
+clean_tree() {
+  git diff --quiet -- && git diff --cached --quiet -- && [ -z "$(git ls-files --others --exclude-standard)" ]
+}
+if ! clean_tree; then
+  echo "PaperDesk: commit kept locally; working tree has other changes. Test the intended commit and push manually." >&2
+  exit 0
+fi
+unset NODE_TEST_CONTEXT
+if ! node --test tests/*.test.cjs; then
+  echo "PaperDesk: tests failed; the commit was kept locally, not pushed." >&2
+  exit 0
+fi
+[ "$(git symbolic-ref --quiet --short HEAD)" = main ] && [ "$(git rev-parse HEAD)" = "$candidate" ] || exit 0
+if ! clean_tree; then
+  echo "PaperDesk: files changed during testing; the commit remains local." >&2
+  exit 0
+fi
+if ! git -c push.followTags=false push origin "$candidate:refs/heads/main"; then
+  echo "PaperDesk: push failed; the local commit is safe. Check the upstream and retry without --force." >&2
+fi

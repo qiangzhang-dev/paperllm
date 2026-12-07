@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f7f6ef"><title>PaperDesk · 纸间阅读室</title>
+<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/reader.css"><link rel="stylesheet" href="/chat.css">
+</head>
+<body>
+<header class="top"><div class="brand"><span class="logo" aria-hidden="true">P</span><strong>PaperDesk</strong><span class="subtitle">纸间 · 论文阅读室</span></div><nav class="actions"><button id="settingsBtn">API 连接</button><button class="primary" id="importBtn">＋ 导入文献</button></nav></header>
+<main class="layout">
+<aside class="library"><div class="eyebrow">LIBRARY</div><div class="sectionTitle"><h2>我的文献库</h2><span class="badge" id="count">0</span></div><label for="filter" class="sr">搜索论文标题或标签</label><input type="search" id="filter" placeholder="搜索标题或标签"><div class="rows" id="papers"></div><div class="local"><b>●</b> 数据保存在本机</div></aside>
+<section class="workspace">
+<div id="welcome" class="welcome"><div class="cover" aria-hidden="true"><span>FIELD NOTES &nbsp; 01</span><i></i><i></i><i></i><b>λ</b></div><div class="eyebrow">YOUR READING ROOM</div><h1>从一篇论文开始</h1><p>导入 PDF、文本/Markdown，或粘贴一个公开链接。<br>边读边标注，需要时再向模型提问。</p><div class="actions"><button class="primary" id="welcomeImport">导入文献</button><button id="demo">读一篇示例</button></div></div>
+<div id="document" hidden><div class="docbar"><div><div class="eyebrow" id="docType">ORIGINAL PDF</div><h1 id="docTitle">论文原文</h1></div><div class="actions"><a id="sourceLink" hidden target="_blank" rel="noopener noreferrer">原始链接 ↗</a><button id="editPaper">编辑条目</button></div></div><div id="reader"></div></div></section>
+<aside class="panel"><div class="tabs" role="tablist" aria-label="阅读面板"><button role="tab" id="notesTab" aria-selected="true" aria-controls="notesPane">批注笔记</button><button role="tab" id="chatTab" aria-selected="false" aria-controls="chatPane">论文问答</button></div>
+<section class="tabBody" id="notesPane" role="tabpanel" aria-labelledby="notesTab"><div class="eyebrow">MARGINALIA</div><h2>边读边记</h2><p class="muted">在原文选取文字，或框选图表后写下批注。</p><div class="actions"><button id="area" aria-pressed="false">框选区域</button><button id="pageNote">记页边笔记</button></div>
+<div class="inline" id="composer" hidden><strong id="selCaption"></strong><blockquote id="selText"></blockquote><label for="noteBody">我的笔记</label><textarea id="noteBody" rows="3" placeholder="写下理解、疑问，或只保存高亮…"></textarea><div class="actions"><select id="noteColor" aria-label="标记颜色"><option value="yellow">麦黄</option><option value="green">青绿</option><option value="blue">浅蓝</option><option value="pink">淡粉</option></select><button id="saveNote" class="primary">保存批注</button><button id="askSelection">问这段</button><button id="cancelNote">取消</button></div></div>
+<div class="subhead"><h3>已记批注 <span id="noteCount">0</span></h3><button id="exportBtn">导出 Markdown</button></div><div id="annotations" class="cards"></div></section>
+<section class="tabBody" id="chatPane" role="tabpanel" aria-labelledby="chatTab" hidden>
+  <div class="eyebrow">ASK THE PAPER</div><h2>读到哪，问到哪</h2><p class="muted" id="chatInfo">提问时才向配置的 API 发送问题和相关原文片段。</p>
+  <div id="history"></div>
+  <div class="chatCompose">
+    <div id="quoteBadge" hidden></div>
+    <label for="question">关于这篇论文的问题</label><textarea id="question" rows="3" placeholder="这个方法为什么有效？请用原文解释。"></textarea>
+    <div class="chatOptions">
+      <div><label for="chatModel">模型</label><select id="chatModel" disabled><option>尚未配置连接</option></select></div>
+      <div><label for="chatEffort">推理强度</label><select id="chatEffort" disabled><option value="auto">自动</option></select></div>
+    </div>
+    <div id="manualModelBox" hidden><label for="manualModel">手动模型 ID</label><input id="manualModel" type="text" maxlength="200" placeholder="填写服务商给出的确切 ID" spellcheck="false" autocomplete="off"></div>
+    <div class="chatTools"><span id="modelStatus" role="status" class="small"></span><button type="button" class="textBtn" id="refreshModels" hidden>刷新列表</button><button type="button" class="textBtn" id="chatConnect" hidden>配置连接</button></div>
+    <p id="chatError" role="alert" hidden></p>
+    <div class="sendRow"><span class="sendHint">Ctrl + Enter 发送</span><button class="primary" id="send" disabled>发送问题</button></div>
+  </div>
+</section></aside>
+</main>
+<input type="file" id="file" accept=".pdf,application/pdf" multiple hidden>
+<input type="file" id="textFile" accept=".txt,.md,.markdown,text/plain,text/markdown" multiple hidden>
+<dialog id="importMenu" aria-labelledby="importTitle">
+  <div class="eyebrow">IMPORT</div><h2 id="importTitle">导入文献</h2><p>选择本机文件，或让 PaperDesk 从公开链接下载并保存副本。</p>
+  <div class="importChoices"><button type="button" class="importChoice" id="choosePdf"><strong>PDF 文件</strong><small>保留原版页面、公式和图表</small></button><button type="button" class="importChoice" id="chooseText"><strong>文本 / Markdown</strong><small>UTF-8 文本，适合快速检索和问答</small></button></div>
+  <details id="pasteBox" class="pasteBox"><summary>直接粘贴文本</summary><form id="pasteForm">
+    <label for="pasteTitle">文本标题（可选）</label><input id="pasteTitle" maxlength="250" placeholder="例如：方法部分笔记">
+    <label for="pasteBody">文本内容</label><textarea id="pasteBody" rows="5" placeholder="粘贴或输入正文，Markdown 和公式将按原文保留。" required></textarea>
+    <p class="muted small">以 UTF-8 保存在本机，不发送给模型。</p><p id="pasteError" class="inlineError" role="alert" hidden></p>
+    <div class="pasteActions"><button class="primary" type="submit" id="pasteSubmit" disabled>导入这段文本</button></div>
+  </form></details>
+  <div class="importDivider"><span>或</span></div>
+  <form id="importForm"><label for="importUrl">公开文献链接</label><input id="importUrl" type="url" placeholder="https://arxiv.org/abs/…" autocomplete="url" spellcheck="false">
+  <label for="importUrlTitle">标题（可选）</label><input id="importUrlTitle" maxlength="250" placeholder="留空则使用文件名">
+  <p class="muted small">从公开 HTTP(S) 地址下载文献；会检查目标及重定向，不读取内网和本机地址。PDF 上限 250 MiB，文本上限 25 MiB。</p>
+  <p id="importError" class="inlineError" role="alert" hidden></p>
+  <div class="modalActions"><button type="button" data-close="importMenu">取消</button><button type="submit" class="primary" id="importUrlSubmit">从链接导入</button></div>
+</form></dialog>
+<dialog id="settings" aria-labelledby="connectionTitle"><form id="settingsForm">
+  <div class="eyebrow">CONNECTION</div><h2 id="connectionTitle">API 连接</h2><p>连接只需保存一次。模型和推理强度直接在论文问答栏切换。</p>
+  <label for="baseUrl">API 地址（Base URL）</label><input id="baseUrl" type="url" required placeholder="https://your-api.example/v1" spellcheck="false" autocomplete="off">
+  <label for="key">API Key</label><input id="key" type="password" autocomplete="off" placeholder="本机加密保存，不回显"><p class="muted small" id="keyHint"></p><label class="check" id="clearKeyLabel" hidden><input type="checkbox" id="clearKey"> 清除已存的 Key</label>
+  <label for="apiStyle">接口类型</label><select id="apiStyle"><option value="chat">Chat Completions</option><option value="responses">Responses</option></select>
+  <p id="connectionError" class="inlineError" role="alert" hidden></p>
+  <div class="modalActions"><button type="button" data-close="settings">取消</button><button class="primary" id="saveConnection">保存连接</button></div>
+</form></dialog>
+<dialog id="upgrade" aria-labelledby="upgradeTitle"><div class="eyebrow">CONNECTION</div><h2 id="upgradeTitle">升级现有连接</h2>
+  <p id="upgradeInfo"></p><p id="upgradeHelp" class="muted small"></p>
+  <div class="modalActions"><button type="button" data-close="upgrade">稍后</button><a class="primary upgradeLink" id="upgradeLink" href="http://127.0.0.1:3219/" target="_blank" rel="noopener noreferrer">打开本机升级页</a></div>
+</dialog>
+<dialog id="edit"><form id="editForm"><div class="eyebrow">BIBLIOGRAPHY</div><h2>编辑条目</h2><label for="newTitle">论文标题</label><input id="newTitle" required maxlength="250"><label for="newTags">标签（逗号分隔）</label><input id="newTags"><div class="modalActions"><button class="danger" type="button" id="removePaper">删除论文</button><button type="button" data-close="edit">取消</button><button class="primary">保存</button></div></form></dialog>
+<div role="status" aria-live="polite" id="toast" hidden></div><script type="module" src="/app.mjs"></script>
+</body></html>

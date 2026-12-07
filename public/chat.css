@@ -1,0 +1,24 @@
+/* Chat controls stay beside the question, including when the history is long. */
+.chatOptions{display:grid;grid-template-columns:minmax(0,1.7fr) minmax(67px,.9fr);gap:8px}
+.chatOptions select{width:100%;min-width:0;font-size:13px;padding:6px 4px}
+.chatCompose label:not(.sr){color:#3c5245;font-size:12px}
+.chatCompose>label:first-of-type{margin-top:0}
+.chatCompose textarea{font-size:14px;line-height:1.45}
+.chatTools,.sendRow{display:flex;align-items:center;gap:6px;margin-top:7px}
+.chatTools{flex-wrap:wrap}
+#modelStatus{color:var(--muted);font-size:11px;line-height:1.55;flex:1 1 105px;overflow-wrap:anywhere}
+.chatTools .textBtn{color:var(--accent);background:transparent;border:0;font-size:12px;text-decoration:underline;text-underline-offset:2px;margin:0;padding:3px 1px;white-space:nowrap}
+.sendRow{justify-content:space-between;border-top:1px solid var(--line);padding-top:4px}
+.sendRow .primary{margin:3px 0}
+.sendHint,.replyModel{font-size:11px;color:var(--muted)}
+.replyModel{display:block;margin-top:2px}
+.inlineError,#chatError{color:#873b2d;font-size:12px;margin-top:8px;line-height:1.55}
+.probeBtn{margin:14px 0 3px;font-size:12px}
+.upgradeLink{padding:8px 12px;border-radius:8px;font-size:13px;text-decoration:none}#upgrade p{margin-top:10px}
+@media(min-width:921px){.layout{grid-template-columns:clamp(180px,17vw,250px) minmax(240px,1fr) clamp(285px,27vw,400px)}}
+@media(min-width:721px) and (min-height:660px) {
+  .panel:has(#chatPane:not([hidden])){display:flex;flex-direction:column;overflow:hidden}
+  #chatPane:not([hidden]){display:flex;flex:1;flex-direction:column;min-height:0}
+  #history{min-height:38px;flex:1;overflow:auto;overscroll-behavior:contain}
+  .chatCompose{flex-shrink:0}
+}
