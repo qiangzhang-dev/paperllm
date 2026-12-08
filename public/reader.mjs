@@ -35,16 +35,31 @@ function rect(x1,y1,x2,y2,b){
   return {x,y,w:clamp((Math.max(x1,x2)-b.left)/b.width,0,1)-x,h:clamp((Math.max(y1,y2)-b.top)/b.height,0,1)-y};
 }
 function showRect(n,r){for(const [p,k] of [['left','x'],['top','y'],['width','w'],['height','h']])n.style[p]=r[k]*100+'%';}
-function figureCaptions(text,sheet){
+function figureCaptions(text,sheet,items=[]){
   const page=sheet.getBoundingClientRect(),lines=[];
+  // PDF.js may expose a caption as several spans (for example `Figure` and
+  // `2:` in separate text items) or as one span that wraps at the column
+  // edge. Group by baseline and column, then retain the caption's actual
+  // bounding box so vector matching can run even when no span alone matches.
   for(const span of text.querySelectorAll('span[role=presentation]')){
     const value=span.textContent?.trim(),b=span.getBoundingClientRect();
     if(!value||b.width<1||b.height<1)continue;
-    let line=lines.find(q=>Math.abs(q.top-b.top)<Math.max(3,b.height*.35)&&b.left<=q.right+Math.max(18,b.height*2));
-    if(!line){line={text:value,left:b.left,right:b.right,top:b.top,bottom:b.bottom};lines.push(line);}
+    let line=lines.find(q=>Math.abs(q.top-b.top)<Math.max(3,b.height*.35)&&
+      b.left<=q.right+Math.max(18,b.height*2)&&Math.abs(q.column-(b.left-page.left)/page.width)<.08);
+    if(!line){line={text:value,left:b.left,right:b.right,top:b.top,bottom:b.bottom,column:(b.left-page.left)/page.width};lines.push(line);}
     else {line.text+=(b.left>line.right?' ':'')+value;line.left=Math.min(line.left,b.left);line.right=Math.max(line.right,b.right);line.top=Math.min(line.top,b.top);line.bottom=Math.max(line.bottom,b.bottom);}
   }
-  return lines.sort((a,b)=>a.top-b.top||a.left-b.left).flatMap(line=>{
+  // If a line starts with a split label, append immediately following spans
+  // on the same baseline before applying captionKind. This also handles
+  // `Figure` + `3:` where PDF.js returns two text items.
+  const sorted=lines.sort((a,b)=>a.top-b.top||a.left-b.left);
+  for(let i=0;i<sorted.length;i++){
+    if(captionKind(sorted[i].text)||!/^\s*(fig(?:ure)?\.?|table|图|表)\s*$/i.test(sorted[i].text))continue;
+    const next=sorted[i+1];if(next&&Math.abs(next.top-sorted[i].top)<Math.max(3,(next.bottom-next.top)*.35)&&next.left<=sorted[i].right+24){
+      sorted[i].text+=' '+next.text;sorted[i].right=Math.max(sorted[i].right,next.right);sorted[i].bottom=Math.max(sorted[i].bottom,next.bottom);
+    }
+  }
+  return sorted.flatMap(line=>{
     const kind=captionKind(line.text);if(!kind)return [];
     return [{...rect(line.left,line.top,line.right,line.bottom,page),kind}];
   }).slice(0,72);
@@ -228,12 +243,14 @@ export class PdfReader {
     // selectable text layer with a transparent click interceptor.
     slot.figures=el('div','pd-r-figures');
     slot.sheet.replaceChildren(canvas,slot.marks,slot.search,text,slot.draft,slot.figures);this._marks(slot);this._drawDraft(slot);
-    // Recording every operator's bounds is expensive. Only do so for a
-    // first visit to a page with a possible caption, and reuse its text data.
+    // Geometry is only needed on the first render of a page. We still fetch
+    // text on that visit even when the page has no numbered caption: vector
+    // plots and tables without a reliable text label can use conservative
+    // caption-free detection in vectorRects.
     const cached=slot.figureCache,content=!cached?await p.getTextContent().catch(()=>null):null;if(!live())return;
     if(content&&!s.plain.has(slot.n))s.plain.set(slot.n,pageText(content.items));
-    const hasCaptions=!!content?.items.some(i=>captionKind(i.str));
-    const task=slot.rtask=p.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport:v,transform:[canvas.width/v.width,0,0,canvas.height/v.height,0,0],background:'#ffffff',recordImages:!cached,recordOperations:!cached&&hasCaptions});
+    const hasCaptionHint=!!content?.items.some(i=>captionKind(i.str)||/^\s*(fig(?:ure)?\.?|table|图|表)\s*$/i.test(i.str||''));
+    const task=slot.rtask=p.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport:v,transform:[canvas.width/v.width,0,0,canvas.height/v.height,0,0],background:'#ffffff',recordImages:!cached,recordOperations:!cached});
     await task.promise;if(!live())return;slot.rtask=null;slot.sheet.dataset.ready='canvas';
     // PDF.js caches imageCoordinates on the page after the first
     // recordImages render; use that cache after zoom/resize re-renders too.
@@ -244,13 +261,11 @@ export class PdfReader {
     try {
       const t=slot.textTask=new TextLayer({textContentSource:content||p.streamTextContent(),container:text,viewport:v});
       await t.render();if(!live())return;slot.textTask=null;this._drawSearch(slot);
-      if(hasCaptions&&p.recordedBBoxes){try{
-        const caps=figureCaptions(text,slot.sheet);
-        if(caps.length){
+      if(p.recordedBBoxes){try{
+          const caps=figureCaptions(text,slot.sheet,content?.items);
           const list=await p.getOperatorList();if(!live())return;
           const vectors=vectorRects(p.recordedBBoxes,list,caps,OPS);
-          if(vectors.length)this._figures(slot,figureTargets(images,vectors));
-        }
+          if(vectors.length||(!hasCaptionHint&&images.length===0))this._figures(slot,figureTargets(images,vectors));
       }catch{/* unsupported operator metadata: manual 框图提问 remains available */}}
       if(live()){slot.figureCache=slot.figureRects;slot.sheet.dataset.ready='true';}
     }catch(e){if(!live())return;text.replaceChildren();this._status('第 '+slot.n+' 页文字层不可用；仍可阅读原页和框选批注。');}
