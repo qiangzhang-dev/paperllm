@@ -36,12 +36,18 @@ function rect(x1,y1,x2,y2,b){
 }
 function showRect(n,r){for(const [p,k] of [['left','x'],['top','y'],['width','w'],['height','h']])n.style[p]=r[k]*100+'%';}
 function figureCaptions(text,sheet){
-  const page=sheet.getBoundingClientRect(),caps=[];
+  const page=sheet.getBoundingClientRect(),lines=[];
   for(const span of text.querySelectorAll('span[role=presentation]')){
-    const kind=captionKind(span.textContent);if(!kind)continue;
-    const b=span.getBoundingClientRect();if(b.width<1||b.height<1)continue;
-    caps.push({...rect(b.left,b.top,b.right,b.bottom,page),kind});if(caps.length>=72)break;
-  }return caps;
+    const value=span.textContent?.trim(),b=span.getBoundingClientRect();
+    if(!value||b.width<1||b.height<1)continue;
+    let line=lines.find(q=>Math.abs(q.top-b.top)<Math.max(3,b.height*.35)&&b.left<=q.right+Math.max(18,b.height*2));
+    if(!line){line={text:value,left:b.left,right:b.right,top:b.top,bottom:b.bottom};lines.push(line);}
+    else {line.text+=(b.left>line.right?' ':'')+value;line.left=Math.min(line.left,b.left);line.right=Math.max(line.right,b.right);line.top=Math.min(line.top,b.top);line.bottom=Math.max(line.bottom,b.bottom);}
+  }
+  return lines.sort((a,b)=>a.top-b.top||a.left-b.left).flatMap(line=>{
+    const kind=captionKind(line.text);if(!kind)return [];
+    return [{...rect(line.left,line.top,line.right,line.bottom,page),kind}];
+  }).slice(0,72);
 }
 function rectList(raw,sheet){
   const b=sheet.getBoundingClientRect(); if(!b.width||!b.height)return [];
@@ -238,7 +244,7 @@ export class PdfReader {
     try {
       const t=slot.textTask=new TextLayer({textContentSource:content||p.streamTextContent(),container:text,viewport:v});
       await t.render();if(!live())return;slot.textTask=null;this._drawSearch(slot);
-      if(!cached&&hasCaptions&&p.recordedBBoxes){try{
+      if(hasCaptions&&p.recordedBBoxes){try{
         const caps=figureCaptions(text,slot.sheet);
         if(caps.length){
           const list=await p.getOperatorList();if(!live())return;
