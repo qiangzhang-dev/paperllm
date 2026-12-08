@@ -143,6 +143,17 @@ test('catalog work is lazy and deduplicated: changing pickers emits no settings 
   assert.deepEqual(Object.keys(f.stored(c)).sort(),['effort','manual','model']);
 });
 
+test('revealing a figure draft does not discover models, even if settings arrive later; opening the picker does',async t=>{
+  const f=await harness(t),c=connection();
+  f.ui.show(true,false);
+  f.ui.configure(c);
+  f.ui.show(true,false);
+  assert.equal(f.requests.length,0);
+  f.$('chatModel').event('focus');
+  assert.deepEqual(f.requests.map(r=>r.url),['/api/models']);
+  await f.load([model('vision')]);assert.equal(f.ui.selection().model,'vision');
+});
+
 test('unknown capabilities, declared empty list and explicit max are not conflated',async()=>{
   const {effortChoices}=await feature;
   assert.deepEqual(effortChoices(undefined),['auto','none','minimal','low','medium','high','xhigh']);

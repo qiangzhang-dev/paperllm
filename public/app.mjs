@@ -2,10 +2,11 @@ import { makeDemoPdf } from './demo.mjs';
 import { titleFromText } from './paper-title.mjs';
 import { transportControls } from './model-transport.mjs';
 import { chatOptions, effortLabel } from './chat-options.mjs';
+import { MAX_FIGURE_URL } from './figure-capture.mjs';
 const $ = id => document.getElementById(id);
 const escapeSeg = encodeURIComponent;
 const paperPath = id => '/api/papers/' + escapeSeg(id);
-let papers=[], current=null, reader=null, annotations=[], messages=[], selection=null, chatQuote=null, editingNote=null, area=false, seq=0, pageTimer=0, pendingPage=null, toastTimer=0, settings={}, busyChats=new Set();
+let papers=[], current=null, reader=null, annotations=[], messages=[], selection=null, chatQuote=null, figureDraft=null, editingNote=null, area=false, seq=0, pageTimer=0, pendingPage=null, toastTimer=0, settings={}, busyChats=new Set();
 let textIndex=null;
 let checkedSettings=false;
 let pendingFullRead=null;
@@ -26,8 +27,10 @@ async function api(path,{method='GET',json,body,headers={},keepalive=false,signa
   return data;
 }
 const choices=chatOptions({api,onChange:syncSend});
+const defaultFigureQuestion='请解释这张图表。';
+const textPlaceholder=$('question').placeholder;
 function latestReply(){if(messages.length&&!$('chatPane').hidden)requestAnimationFrame(()=>{const box=$('history');box.scrollTop=box.scrollHeight;});}
-function setTab(name){const n=name==='notes';$('notesPane').hidden=!n;$('chatPane').hidden=n;$('notesTab').setAttribute('aria-selected',String(n));$('chatTab').setAttribute('aria-selected',String(!n));choices.show(!n);if(!n)latestReply();}
+function setTab(name,loadModels=true){const n=name==='notes';$('notesPane').hidden=!n;$('chatPane').hidden=n;$('notesTab').setAttribute('aria-selected',String(n));$('chatTab').setAttribute('aria-selected',String(!n));choices.show(!n,loadModels);if(!n)latestReply();}
 function syncSend(){
  const picker=$('chatScope'),busy=!!current&&busyChats.has(current.id),selected=!!chatQuote?.quote;
  if(!picker.value)picker.value='auto';
@@ -41,12 +44,16 @@ function syncSend(){
  const allow=$('allowPartialIndex');if(!partial)allow.checked=false;
  allow.disabled=busy;$('partialIndexRow').hidden=!partial;
  if(resumeCancelButton)resumeCancelButton.disabled=busy;
- const gate=!capable||needsUnmark||(!limited&&phase!=='ready'&&!(partial&&allow.checked));
+ const unsupportedFigure=!!figureDraft&&settings.figureChat!==true;
+ const gate=unsupportedFigure||!capable||needsUnmark||(!limited&&phase!=='ready'&&!(partial&&allow.checked));
  picker.disabled=!current||busy;
- $('limitedScope').textContent=selected?'仅发送这段选中文字':'仅发送当前页及相关片段';
+ $('limitedScope').textContent=figureDraft?(selected?'仅发送所选图片和选段':'仅发送所选图片'):selected?'仅发送这段选中文字':'仅发送当前页及相关片段';
+ $('question').placeholder=figureDraft?'可输入具体问题，或直接按 Enter 发送「'+defaultFigureQuestion+'」':textPlaceholder;
  const prepared=phase==='partial'?'已有 '+indexed+'/'+total+' 页完成索引，其余页不可查。':'';
  const readyInfo=automatic?(selected?'选段是提问起点，模型也可查阅本篇其他页。':chatQuote?'以标记页为起点，模型也可查阅本篇其他页。':'模型可自行在本篇搜索、翻页取证，不受当前页限制。')+'可能产生多次模型请求。':resume?'点击发送后会重新从头阅读，长文先确认预计请求次数。':'将使用全部可读正文；长文会先确认分段请求次数。';
  $('scopeStatus').textContent=!current?'请先打开文献。'
+   :unsupportedFigure?(checkedSettings?'当前服务不支持图片提问。请重新启动 PaperDesk 并刷新页面。':'正在确认本机服务是否支持图片提问…')
+   :limited&&figureDraft?'只发送问题、所选图片'+(selected?'和选段':'')+'，不查阅其他原文。'
    :limited?(selected?'只发送你的问题和这段选中文字，不查其他原文。':'只发送本页和少量相关摘录，模型不能追加查阅。')
    :!checkedSettings?'正在确认本机服务的查阅能力…'
    :!capable?'当前服务不支持'+(automatic?'模型按需查阅':'逐段通读')+'。请停止并重新启动 PaperDesk，然后刷新本页。'
@@ -54,9 +61,11 @@ function syncSend(){
    :phase==='failed'||(phase==='partial'&&!indexed)?'未能建立可用的论文索引。请重新打开文献重试；图片扫描件需先做 OCR。'
    :!['ready','partial'].includes(phase)?'正在本机准备全文索引'+(total?'（'+indexed+'/'+total+' 页）':'')+'，就绪后可发送。'
    :prepared+readyInfo;
+ if(figureDraft&&!limited&&!unsupportedFigure&&phase!=='ready')$('scopeStatus').textContent+=' 如要立即问图，请选「'+$('limitedScope').textContent+'」。';
  $('send').disabled=!current||busy||gate||!choices.canSend();$('send').textContent=busy?(automatic?'正在查阅并回答…':'正在回答…'):'发送问题';
 }
 function coverageCaption(c){
+ if(c.mode==='image')return '本次分析所选图表，未查阅其他页正文。';
  if(c.mode==='auto'){
    const count=Array.isArray(c.sourcePages)?c.sourcePages.length:c.sourcePages;
    const sent=c.fullTextRead===true?'已向模型提供全部可读正文（'+c.readablePages+' 页）':count?'本次提供了来自 '+count+' 页的原文'+(c.completePages>0?'，其中 '+c.completePages+' 页提供了整页文字':'片段'):'本次没有可核对页码的原文';
@@ -99,12 +108,23 @@ function flushPage(keepalive=false){clearTimeout(pageTimer);const p=pendingPage;
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushPage(true);});
 window.addEventListener('pagehide',()=>flushPage(true));
 function filePage(){return reader?.page||current?.lastPage||1;}
+function clearFigure(){figureDraft=null;renderChat();}
+function prepareFigure(figure){
+ if(!current||!figure?.dataUrl||typeof figure.dataUrl!=='string'||!/^data:image\/(?:png|jpeg);base64,/i.test(figure.dataUrl))return;
+ // Keep the selected image local until the user explicitly sends the question.
+ // The server validates the same shape and will never store the data URL in
+ // the paper history.
+ if(settings.figureChat===false){hint('当前服务不支持图像提问，请重启 PaperDesk 后刷新。');return;}
+ if(figure.dataUrl.length>MAX_FIGURE_URL||figure.width>2400||figure.height>2400){hint('图像太大，请缩小框选区域后重试。');return;}
+ figureDraft={page:Number(figure.page)||filePage(),index:Number(figure.index)||1,rect:figure.rect||null,width:Number(figure.width)||0,height:Number(figure.height)||0,dataUrl:figure.dataUrl};
+ setTab('chat',false);renderChat();$('question').focus();hint('图表已加入待发送区。可输入问题，或直接按 Enter 请模型解释。');
+}
 function resetComposer(){selection=null;editingNote=null;area=false;reader?.setAreaMode?.(false);$('area').setAttribute('aria-pressed','false');$('composer').hidden=true;$('noteBody').value='';$('noteColor').value='yellow';reader?.clearSelection?.();}
 // A reader selection is only a focus for the next action.  It must not
 // unexpectedly replace the panel the reader is using (for example, selecting
 // text while asking a question should leave the Q&A pane open).  Explicit
 // note actions still use the default switchTab=true to open the composer.
-function showSelection(sel,edit=null,switchTab=true){if(!sel||!current)return;if(switchTab)setTab('notes');selection={page:sel.page,quote:sel.quote||'',rects:sel.rects||[],kind:sel.kind};editingNote=edit;area=false;reader?.setAreaMode?.(false);$('area').setAttribute('aria-pressed','false');$('composer').hidden=false;$('selCaption').textContent='第 '+sel.page+' 页 · '+(edit?'编辑批注':sel.quote?'选段':sel.rects?.length?'框选区域':'页边笔记');$('selText').textContent=sel.quote||'';$('selText').hidden=!sel.quote;$('noteBody').value=edit?.note||'';$('noteColor').value=edit?.color||'yellow';$('askSelection').textContent=sel.quote?'问这段':'结合本页提问';$('askSelection').disabled=false;}
+function showSelection(sel,edit=null,switchTab=true){if(!sel||!current)return;if(switchTab)setTab('notes');selection={page:sel.page,quote:sel.quote||'',rects:sel.rects||[],kind:sel.kind};editingNote=edit;area=false;reader?.setAreaMode?.(false);$('area').setAttribute('aria-pressed','false');$('composer').hidden=false;$('selCaption').textContent='第 '+sel.page+' 页 · '+(edit?'编辑批注':sel.quote?'选段':sel.rects?.length?'框选区域':'页边笔记');$('selText').textContent=sel.quote||'';$('selText').hidden=!sel.quote;$('noteBody').value=edit?.note||'';$('noteColor').value=edit?.color||'yellow';$('askSelection').textContent=sel.quote?'问这段':sel.rects?.length?'问这张图':'结合本页提问';$('askSelection').disabled=false;}
 function goPage(n){const page=Number(n);if(reader&&Number.isInteger(page)&&page>=1&&page<=reader.pageCount)reader.goToPage(page);}
 
 // Plain text stays text: do not interpret imported Markdown, tags or links
@@ -163,37 +183,42 @@ function clearFullRead({restoreScope=true,restoreDraft=false}={}){
  const setup=pendingFullRead;if(!setup)return;
  pendingFullRead=null;
  if(restoreScope)$('chatScope').value=setup.priorScope;
- if(restoreDraft){$('question').value=setup.draft;chatQuote=setup.priorAnchor;}
+ if(restoreDraft){$('question').value=setup.draft;chatQuote=setup.priorAnchor;figureDraft=setup.priorFigure;}
 }
 function prepareFullRead(id,user){
  if(current?.id!==id||user?.role!=='user'||!user.content||busyChats.has(id))return;
  if(settings.agenticPaperChat!==true||settings.documentChat!==true){hint('逐段通读需要新版服务，请重启 PaperDesk 后刷新。');return;}
  const prior=pendingFullRead;
- pendingFullRead={id,priorScope:prior?.priorScope||$('chatScope').value,draft:prior?prior.draft:$('question').value,priorAnchor:prior?prior.priorAnchor:chatQuote};
+ pendingFullRead={id,priorScope:prior?.priorScope||$('chatScope').value,draft:prior?prior.draft:$('question').value,priorAnchor:prior?prior.priorAnchor:chatQuote,priorFigure:prior?prior.priorFigure:figureDraft};
+ figureDraft=null; // Restoring a past question is not consent to send a draft image.
  chatQuote=Number.isSafeInteger(user.page)&&user.page>0?{page:user.page,quote:typeof user.quote==='string'?user.quote:''}:null;
  $('chatScope').value='thorough';$('question').value=user.content;$('allowPartialIndex').checked=false;
  inlineError('chatError');renderChat();$('question').focus();
- hint('已填入原问题。点击“发送问题”才会发起通读，长文会先显示预计请求次数。');
+ hint('已填入原问题。'+(user.figure?'如需结合原图，请重新点选。':'')+'发送后才会发起通读，长文会先显示预计请求次数。');
 }
 function renderChat(){const box=$('history');box.replaceChildren();if(!messages.length)box.append(el('p','可试问：“作者用哪个实验验证了这个结论？”','quiet'));
  for(const [i,m] of messages.entries()){const as=m.role==='assistant', item=el('article',null,'message '+(as?'assistant':'user'));item.append(el('strong',as?'论文助手':'我'));if(as&&m.model)item.append(el('small',m.model+' · '+effortLabel(m.effort||'auto'),'replyModel'));const p=el('p');if(as)appendAnswer(p,String(m.content||''),m.sources||[]);else p.textContent=m.content||'';item.append(p);
+ if(!as&&m.figure)item.append(button('已附图表 · 第 '+m.figure.page+' 页','cite',()=>goPage(m.figure.page)));
  if(as&&m.coverage)item.append(el('strong',coverageCaption(m.coverage),'replyScope'));
- if(as&&m.sources?.length){const det=el('details'),sum=el('summary',m.coverage?.mode==='thorough'?'核对分段笔记引用的原文':m.coverage?.mode==='auto'?'查看模型查阅过的页码和逐页摘录':'查看本次发给模型的原文');det.append(sum);for(const s of m.sources){const b=button('第 '+s.page+' 页','cite',()=>goPage(s.page));det.append(b,el('blockquote',s.excerpt||''));}item.append(det);}
+ if(as&&m.sources?.length){const det=el('details'),sum=el('summary',m.sources.some(s=>s.kind==='figure')?'核对本次使用的材料':m.coverage?.mode==='thorough'?'核对分段笔记引用的原文':m.coverage?.mode==='auto'?'查看模型查阅过的页码和逐页摘录':'查看本次发给模型的原文');det.append(sum);for(const s of m.sources){const b=button('第 '+s.page+' 页'+(s.kind==='figure'?' · 所选图表':''),'cite',()=>goPage(s.page));det.append(b);if(s.excerpt)det.append(el('blockquote',s.excerpt));}item.append(det);}
  const previous=messages[i-1],id=current?.id;
  if(as&&id&&previous?.role==='user'&&m.coverage?.mode==='auto'&&m.coverage.canContinueFullRead===true&&m.coverage.fullTextRead!==true){
    item.append(button('用这个问题继续逐段通读','smallBtn continueRead',()=>prepareFullRead(id,previous)));
  }
  box.append(item);}
  resumeCancelButton=null;syncSend();
- const badge=$('quoteBadge');badge.hidden=!chatQuote&&!pendingFullRead;badge.replaceChildren();
- if(chatQuote)badge.append(el('p',chatQuote.quote?'提问起点 · 第 '+chatQuote.page+' 页选段：'+chatQuote.quote.slice(0,70):'提问起点 · 第 '+chatQuote.page+' 页（只用文字，不发送框选图片）。','muted small'));
+ const badge=$('quoteBadge');badge.hidden=!chatQuote&&!figureDraft&&!pendingFullRead;badge.replaceChildren();
+ if(chatQuote)badge.append(el('p',chatQuote.quote?'提问起点 · 第 '+chatQuote.page+' 页选段：'+chatQuote.quote.slice(0,70):'提问起点 · 第 '+chatQuote.page+' 页','muted small'));
+ if(figureDraft){
+   const row=el('div',null,'figureDraftRow'),img=el('img',null,'figureDraftPreview');img.src=figureDraft.dataUrl;img.alt='待发送的论文图像 · 第 '+figureDraft.page+' 页';row.append(img,el('span','待发送 · 第 '+figureDraft.page+' 页','muted small'),button('移除图片','smallBtn',clearFigure));badge.append(row);
+ }
  if(pendingFullRead){resumeCancelButton=button('取消这次通读','smallBtn',()=>{if(!busyChats.has(current?.id)){clearFullRead({restoreDraft:true});renderChat();}});resumeCancelButton.disabled=busyChats.has(current?.id);badge.append(resumeCancelButton);}
  else if(chatQuote)badge.append(button('移除标记','smallBtn',()=>{chatQuote=null;renderChat();}));}
 function updateControls(){for(const id of ['pageNote','exportBtn','question'])$(id).disabled=!current;$('area').disabled=!current||current.kind==='text';inlineError('chatError');renderChat();latestReply();}
-function resetView(){clearTimeout(pageTimer);pendingPage=null;const old=reader;reader=null;current=null;seq++;try{old?.destroy();}catch{}clearFullRead();$('question').value='';annotations=[];messages=[];chatQuote=null;resetComposer();$('welcome').hidden=false;$('document').hidden=true;$('reader').replaceChildren();drawPapers();renderNotes();updateControls();try{localStorage.removeItem('paperdesk.last');}catch{}}
+function resetView(){clearTimeout(pageTimer);pendingPage=null;const old=reader;reader=null;current=null;seq++;try{old?.destroy();}catch{}clearFullRead();$('question').value='';annotations=[];messages=[];chatQuote=null;figureDraft=null;resetComposer();$('welcome').hidden=false;$('document').hidden=true;$('reader').replaceChildren();drawPapers();renderNotes();updateControls();try{localStorage.removeItem('paperdesk.last');}catch{}}
 async function openPaper(id){if(!id)return;if(current?.id===id&&reader?.pageCount)return;const token=++seq,state=await api(paperPath(id)+'/state');if(seq!==token)return;
  flushPage();try{reader?.destroy();}catch{}reader=null;clearFullRead();$('question').value='';$('reader').replaceChildren();current=state.paper||papers.find(p=>p.id===id);if(!current)throw Error('无法读取论文条目');annotations=state.annotations||[];messages=state.messages||[];chatQuote=null;resetComposer();
- $('allowPartialIndex').checked=false;
+ $('allowPartialIndex').checked=false;figureDraft=null;
  textIndex={phase:current.kind==='text'?(state.pageCount&&state.indexedPages?.length<state.pageCount?'partial':'ready'):'loading',indexed:state.indexedPages?.length||0,total:state.pageCount||0};
  $('welcome').hidden=true;$('document').hidden=false;$('docTitle').textContent=current.title;$('docType').textContent=current.kind==='text'?'TEXT / MARKDOWN':(current.sourceUrl?'IMPORTED PDF':'ORIGINAL PDF');
  const source=$('sourceLink');source.hidden=true;source.removeAttribute('href');if(current.sourceUrl){try{const u=new URL(current.sourceUrl);if(['https:','http:'].includes(u.protocol)&&!u.username&&!u.password){source.href=u.href;source.hidden=false;}}catch{}}
@@ -206,7 +231,8 @@ async function openPaper(id){if(!id)return;if(current?.id===id&&reader?.pageCoun
  const {PdfReader}=await import('./reader.mjs');if(seq!==token)return;
  const viewer=new PdfReader($('reader'),{
  onPage:(page,total)=>{if(seq!==token)return;current.lastPage=page;current.pageCount=total;clearTimeout(pageTimer);pendingPage={id,page,total};pageTimer=setTimeout(flushPage,160);},
- onSelection:s=>{if(seq===token&&s)showSelection(s,null,false);},onAnnotationClick:a=>{if(seq===token)focusNote(a);},
+ onSelection:s=>{if(seq===token&&s)showSelection(s,null,false);},onAnnotationClick:a=>{if(seq===token)focusNote(a);},onFigure:f=>{if(seq===token)prepareFigure(f);},
+ onAreaMode:mode=>{if(seq===token){area=mode==='note';$('area').setAttribute('aria-pressed',String(area));}},
  onIndexed:async pages=>{if(Array.isArray(pages)&&pages.length)await api(paperPath(id)+'/text',{method:'POST',json:{pages}});},
  onIndexProgress:progress=>{if(seq===token){textIndex=progress;syncSend();}},
  onStatus:m=>{if(seq===token&&m)hint(String(m),6500);}});
@@ -254,13 +280,23 @@ $('area').onclick=()=>{if(!reader)return;area=!area;reader.setAreaMode(area);$('
 $('cancelNote').onclick=resetComposer;$('saveNote').onclick=guarded(async()=>{if(!current||!selection)return;const id=current.id,selected=selection;const note=$('noteBody').value.trim();if(!note&&!selected.quote&&!selected.rects.length)throw Error('请先写下这条页边笔记。');
  const body={...selected,note,color:$('noteColor').value}, path=paperPath(id)+'/annotations'+(editingNote?'/'+escapeSeg(editingNote.id):'');const res=await api(path,{method:editingNote?'PATCH':'POST',json:body});if(current?.id!==id)return;const a=res.annotation;
  annotations=[...annotations.filter(x=>x.id!==a.id),a];reader.setAnnotations(annotations);resetComposer();renderNotes();hint('已保存到本机。');});
-$('askSelection').onclick=()=>{if(!selection)return;clearFullRead({restoreDraft:true});chatQuote={page:selection.page,quote:selection.quote};setTab('chat');renderChat();$('question').focus();};
+$('askSelection').onclick=()=>{
+ if(!selection)return;
+ clearFullRead({restoreDraft:true});
+ const selected=selection;
+ if(!selected.quote&&selected.rects?.length){
+   const crop=reader?.captureFigure?.(selected);
+   if(!crop){hint('无法截取该区域，请回到该页并用“框图提问”重新选择局部图表。');return;}
+   chatQuote=null;prepareFigure({...crop,page:selected.page,rect:selected.rects[0],index:1});return;
+ }
+ chatQuote={page:selected.page,quote:selected.quote};setTab('chat');renderChat();$('question').focus();
+};
 $('chatScope').onchange=()=>{clearFullRead({restoreScope:false});$('allowPartialIndex').checked=false;renderChat();};
 $('allowPartialIndex').onchange=syncSend;
 $('exportBtn').onclick=()=>{if(!current)return;const a=document.createElement('a');a.href=paperPath(current.id)+'/export';a.download=current.title+'.md';a.click();};
-$('send').onclick=guarded(async()=>{if(!current||$('send').disabled||!choices.canSend())return;const id=current.id,q=$('question').value.trim();if(!q){inlineError('chatError','请先输入问题。');$('question').focus();return;}if(busyChats.has(id))return;const quote=chatQuote,requested=choices.selection();busyChats.add(id);inlineError('chatError');syncSend();
+$('send').onclick=guarded(async()=>{if(!current||$('send').disabled||!choices.canSend())return;const id=current.id,figure=figureDraft,draft=$('question').value.trim(),q=draft||(figure?defaultFigureQuestion:'');if(!q){inlineError('chatError','请先输入问题。');$('question').focus();return;}if(busyChats.has(id))return;const quote=chatQuote,requested=choices.selection();busyChats.add(id);inlineError('chatError');syncSend();
  const scope=$('chatScope').value,revision=settings.connectionRevision,resume=scope==='thorough'&&pendingFullRead?.id===id?pendingFullRead:null;
- const payload={question:q,page:quote?.page||(resume?undefined:filePage()),quote:resume?'':quote?.quote||'',scope,expectedPages:textIndex?.total||undefined,allowPartial:textIndex?.phase==='partial'&&$('allowPartialIndex').checked,...requested};
+ const payload={question:q,page:quote?.page||figure?.page||(resume?undefined:filePage()),quote:resume?'':quote?.quote||'',scope,expectedPages:textIndex?.total||undefined,allowPartial:textIndex?.phase==='partial'&&$('allowPartialIndex').checked,...requested,...(figure?{figure}:{})};
  if(resume&&quote?.quote)payload.readFocus={page:quote.page,quote:quote.quote};
  const send=extra=>api(paperPath(id)+'/chat',{method:'POST',json:{...payload,...extra}});
  try{let res;try{res=await send();}catch(err){
@@ -269,12 +305,28 @@ $('send').onclick=guarded(async()=>{if(!current||$('send').disabled||!choices.ca
    res=await send({confirmRequests:err.requests});
  }
  if(current?.id===id){
-   messages=res.messages||[...messages,{role:'user',content:q,page:payload.page,quote:quote?.quote},{role:'assistant',content:res.answer,sources:res.sources,coverage:res.coverage,...requested}];
-   if(resume&&pendingFullRead===resume){const edited=$('question').value.trim()!==q;clearFullRead({restoreDraft:!edited});if(edited&&chatQuote===quote)chatQuote=null;}
-   else if(!resume){if(chatQuote===quote)chatQuote=null;if($('question').value.trim()===q)$('question').value='';}
+   messages=res.messages||[...messages,{role:'user',content:q,page:payload.page,quote:quote?.quote,...(figure?{figure:{page:figure.page}}:{})},{role:'assistant',content:res.answer,sources:res.sources,coverage:res.coverage,...requested}];
+   const edited=$('question').value.trim()!==draft, changedFigure=figureDraft!==figure;
+   if(!changedFigure)figureDraft=null;
+   if(resume&&pendingFullRead===resume){clearFullRead({restoreDraft:!edited&&!changedFigure});if((edited||changedFigure)&&chatQuote===quote)chatQuote=null;}
+   else if(!resume){if(chatQuote===quote)chatQuote=null;if(!edited)$('question').value='';}
    latestReply();
  }}catch(err){if(current?.id===id)inlineError('chatError',err.message);}finally{busyChats.delete(id);if(current?.id===id){$('allowPartialIndex').checked=false;renderChat();}}});
-$('question').onkeydown=e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();$('send').click();}};
+// Enter submits the question; Shift+Enter keeps the usual multi-line editing
+// affordance.  IME candidate confirmation also produces an Enter keydown on
+// some browsers, so never submit while composition is active (keyCode 229 is
+// retained for older WebKit/embedded browser implementations).
+let questionComposing=false;
+$('question').addEventListener('compositionstart',()=>{questionComposing=true;});
+$('question').addEventListener('compositionend',()=>{questionComposing=false;});
+$('question').addEventListener('compositioncancel',()=>{questionComposing=false;});
+$('question').onkeydown=e=>{
+ const composing=questionComposing||e.isComposing||e.keyCode===229;
+ if(e.key==='Enter'&&!e.shiftKey&&!e.altKey&&!e.defaultPrevented&&!composing&&!$('send').disabled){
+   e.preventDefault();
+   if(!e.repeat)$('send').click();
+ }
+};
 const transport=transportControls({api,selection:()=>choices.selection()});
 const isLegacy=s=>s.keyStorage==='session'&&!s.connectionRevision;
 function useSettings(s,reset=false){

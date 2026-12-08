@@ -175,6 +175,32 @@ test('selecting text does not change the active panel; explicit note actions sti
  assert.equal($('composer').hidden,false);
 });
 
+test('question Enter sends, Shift+Enter stays multiline, and IME composition Enter only confirms the candidate',async t=>{
+ const {$}=await harness(t);
+ // Isolate the keyboard contract from the network/send implementation.  The
+ // production handler must invoke the same send button as a mouse click.
+ $('send').disabled=false;
+ let sends=0;$('send').click=()=>{sends++;};
+ const key=(extra={})=>{let prevented=false;
+   $('question').onkeydown({key:'Enter',shiftKey:false,altKey:false,ctrlKey:false,metaKey:false,
+     isComposing:false,keyCode:13,preventDefault(){prevented=true;},...extra});
+   return prevented;
+ };
+ assert.equal(key(),true);assert.equal(sends,1,'plain Enter submits');
+ assert.equal(key({shiftKey:true}),false);assert.equal(sends,1,'Shift+Enter inserts a newline');
+ await $('question').fire('compositionstart');
+ assert.equal(key(),false);assert.equal(sends,1,'Enter during an active IME composition confirms the candidate');
+ await $('question').fire('compositionend');
+ assert.equal(key(),true);assert.equal(sends,2,'Enter after composition submits');
+ await $('question').fire('compositionstart');await $('question').fire('compositioncancel');
+ assert.equal(key(),true);assert.equal(sends,3,'a cancelled IME composition restores Enter sending');
+ assert.equal(key({isComposing:true}),false);assert.equal(sends,3,'browser composition flag is respected');
+ assert.equal(key({keyCode:229}),false);assert.equal(sends,3,'legacy WebKit IME keyCode is respected');
+ assert.equal(key({repeat:true}),true);assert.equal(sends,3,'holding Enter cannot send twice');
+ assert.equal(key({defaultPrevented:true}),false);assert.equal(sends,3,'respect other handlers');
+ $('send').disabled=true;assert.equal(key(),false);assert.equal(sends,3,'a disabled sender leaves Enter available for normal textarea editing');
+});
+
 test('continue a limited full-paper request: prefill the original question and focus, respect cancellation and obtain confirmation before sending the long text',async t=>{
  let count=0;
  const focused='local selection to preserve',original='请结合这个选段解释整篇的依据。',privateOther='CANNOT_SEND_ANOTHER_PAPER';

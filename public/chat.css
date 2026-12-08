@@ -17,6 +17,8 @@
 #partialIndexRow{align-items:center;color:#73502e;margin:4px 0}
 #quoteBadge:not([hidden]){background:var(--sub);border-left:3px solid var(--accent);border-radius:4px;padding:6px 8px;margin-bottom:8px}
 #quoteBadge .smallBtn{font-size:11px;margin:4px 0 0}
+.figureDraftRow{display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:center;gap:6px}
+.figureDraftPreview{display:block;max-width:100%;max-height:110px;width:auto;height:auto;border:1px solid var(--line);border-radius:4px;background:#fff;object-fit:contain}
 .message details{margin-top:6px}.message summary{cursor:pointer;font-size:12px;color:var(--accent)}
 .message .continueRead{display:block;margin:8px 0 0}
 .inlineError,#chatError{color:#873b2d;font-size:12px;margin-top:8px;line-height:1.55}
@@ -28,4 +30,5 @@
   #chatPane:not([hidden]){display:flex;flex:1;flex-direction:column;min-height:0}
   #history{min-height:38px;flex:1;overflow:auto;overscroll-behavior:contain}
   .chatCompose{flex-shrink:0}
+  .panel:has(.figureDraftPreview){overflow-y:auto}
 }

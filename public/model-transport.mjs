@@ -23,7 +23,7 @@ export function transportControls({api,selection}){
     const dest=remoteHttp(url.value.trim());
     if(dest!==accepted)accepted='';
     box.hidden=!dest;cb.checked=!!dest&&accepted===dest;
-    if(dest)note.textContent='目标：'+dest+'。获取模型列表也会发送 Key。提问时会发送问题，并可能按你允许的范围多次发送文献信息和原文。这些内容都可能在传输途中被读取。';
+    if(dest)note.textContent='目标：'+dest+'。获取模型列表也会发送 Key。提问时会发送问题、所选图表，并可能按你允许的范围多次发送文献信息和原文。这些内容都可能在传输途中被读取。';
     const existing=!!saved.hasKey&&sameUrl(), damaged=!!saved.credentialError&&sameUrl();
     $('clearKeyLabel').hidden=!existing&&!damaged;
     if(!existing&&!damaged)clear.checked=false;
@@ -47,7 +47,7 @@ export function transportControls({api,selection}){
   });
   function banner(s){
     const info=$('chatInfo');const http=s.insecureTransport&&remoteHttp(s.baseUrl||'');
-    info.textContent=http?'未加密连接：模型列表请求会将 Key 发往 '+new URL(http).host+'；问题、文献信息和模型查阅的原文也将明文发送。':'提问时才会把问题、文献信息和所查原文发给模型网关。不上传 PDF、图片或批注，也不自动附带聊天记录。';
+    info.textContent=http?'未加密连接：模型列表请求会将 Key 发往 '+new URL(http).host+'；提问时，问题、所选图表和查阅的原文也将明文发送。':'点选 PDF 图表可预备图片；发送问题时，模型才会收到所选图片及查阅范围内的材料。';
   }
   return {
     banner,

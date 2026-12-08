@@ -1,7 +1,8 @@
 // PaperDesk: offline, continuous-page PDF reader. Rectangles are fractions of
 // the visible page, so resizing and drawing never change stored positions.
-import { getDocument, GlobalWorkerOptions, PasswordResponses, TextLayer } from './vendor/pdfjs/pdf.min.mjs';
+import { getDocument, GlobalWorkerOptions, PasswordResponses, TextLayer, OPS } from './vendor/pdfjs/pdf.min.mjs';
 import { titleFromPdf } from './paper-title.mjs';
+import { imageRects, vectorRects, figureTargets, cropCanvas, pointInImage, captionKind } from './figure-capture.mjs';
 const assets = new URL('./vendor/pdfjs/', import.meta.url);
 GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', assets).href;
 function loadPdf(url, extra = {}) {
@@ -34,6 +35,14 @@ function rect(x1,y1,x2,y2,b){
   return {x,y,w:clamp((Math.max(x1,x2)-b.left)/b.width,0,1)-x,h:clamp((Math.max(y1,y2)-b.top)/b.height,0,1)-y};
 }
 function showRect(n,r){for(const [p,k] of [['left','x'],['top','y'],['width','w'],['height','h']])n.style[p]=r[k]*100+'%';}
+function figureCaptions(text,sheet){
+  const page=sheet.getBoundingClientRect(),caps=[];
+  for(const span of text.querySelectorAll('span[role=presentation]')){
+    const kind=captionKind(span.textContent);if(!kind)continue;
+    const b=span.getBoundingClientRect();if(b.width<1||b.height<1)continue;
+    caps.push({...rect(b.left,b.top,b.right,b.bottom,page),kind});if(caps.length>=72)break;
+  }return caps;
+}
 function rectList(raw,sheet){
   const b=sheet.getBoundingClientRect(); if(!b.width||!b.height)return [];
   const boxes=raw.filter(r=>r.width>.4&&r.height>.4&&r.right>b.left&&r.left<b.right&&r.bottom>b.top&&r.top<b.bottom);
@@ -47,7 +56,7 @@ function rectList(raw,sheet){
 }
 export class PdfReader {
   constructor(host,hooks={}){
-    this.host=host;this.hooks=hooks;this.zoom='fit';this.current=null;this.num=0;this.annotations=[];this.selected=null;this.areaMode=false;this.gesture=this.pendingClick=null;
+    this.host=host;this.hooks=hooks;this.zoom='fit';this.current=null;this.num=0;this.annotations=[];this.selected=null;this.areaMode=false;this.areaPurpose='note';this.gesture=this.pendingClick=null;
     this.root=el('div','pd-reader'); this.bar=el('div','pd-r-bar');this.bar.setAttribute('role','toolbar');this.bar.setAttribute('aria-label','PDF 阅读工具');
     this.prev=button('上一页','back',()=>this.goToPage(this.num-1));this.next=button('下一页','next',()=>this.goToPage(this.num+1));
     this.pageBox=el('input','pd-r-page-number');this.pageBox.type='text';this.pageBox.inputMode='numeric';this.pageBox.autocomplete='off';this.pageBox.setAttribute('aria-label','跳转到页码');this.pageBox.title='输入页码，回车跳转';
@@ -58,7 +67,9 @@ export class PdfReader {
     this.less=button('缩小','minus',()=>this._stepZoom(-1));this.more=button('放大','plus',()=>this._stepZoom(1));this.fit=button('适合页宽','fit',()=>this.setZoom('fit'));
     this.zoomLabel=el('output','pd-r-zoom','适宽');this.zoomLabel.setAttribute('aria-label','缩放比例');const zg=el('div','pd-r-group');zg.append(this.less,this.zoomLabel,this.more,this.fit);
     this.searchToggle=button('查找文内文字（Ctrl+F）','find',()=>this._showFind(this.findBar.hidden));
-    this.bar.append(pg,el('span','pd-r-sep'),zg,el('span','pd-r-spacer'),this.searchToggle);
+    this.figureSelect=el('button','pd-r-button pd-r-figure-select','框图提问');this.figureSelect.type='button';this.figureSelect.title='框图提问';this.figureSelect.setAttribute('aria-label','框图提问');this.figureSelect.setAttribute('aria-pressed','false');
+    this.figureSelect.addEventListener('click',()=>this.setAreaMode(!this.areaMode||this.areaPurpose!=='figure','figure'));
+    this.bar.append(pg,el('span','pd-r-sep'),zg,el('span','pd-r-spacer'),this.searchToggle,this.figureSelect);
     this.findBar=el('form','pd-r-find');this.findBar.hidden=true;
     this.findInput=el('input','pd-r-find-input');this.findInput.type='search';this.findInput.autocomplete='off';this.findInput.placeholder='搜索整篇论文…';this.findInput.setAttribute('aria-label','文内搜索');
     this.findCount=el('output','pd-r-find-count');this.findCount.setAttribute('aria-live','polite');
@@ -69,6 +80,7 @@ export class PdfReader {
     this.sheets=el('div','pd-r-sheets');this.empty=el('div','pd-r-empty','打开一篇 PDF，开始阅读。');this.scroller.append(this.sheets,this.empty);
     this.root.append(this.bar,this.findBar,this.scroller);host.replaceChildren(this.root);
     this.scroller.addEventListener('scroll',()=>this._schedule(),{passive:true});
+    this.scroller.addEventListener('pointerleave',()=>this._hover(null));
     for(const [name,fn] of [['pointerdown','_press'],['pointermove','_move'],['pointerup','_release']])this.scroller.addEventListener(name,e=>this[fn](e));
     this.scroller.addEventListener('pointercancel',()=>{this.gesture=this.pendingClick=null;this._drawDraft();});
     this.docUp=e=>{if(!this.root.contains(e.target)&&this.pendingClick){this.pendingClick=null;setTimeout(()=>this._readSelection(),0);}}; document.addEventListener('pointerup',this.docUp);
@@ -81,12 +93,12 @@ export class PdfReader {
   _status(m){this.hooks.onStatus?.(m);}
   _controls(){
     const n=this.num,c=this.pageCount;this.prev.disabled=n<=1;this.next.disabled=!c||n>=c;this.pageBox.disabled=!c;
-    this.fit.disabled=this.less.disabled=this.more.disabled=this.searchToggle.disabled=!c;this.pageBox.value=n?String(n):'—';this.total.textContent='/ '+(c||'—');
-    this.zoomLabel.textContent=this.zoom==='fit'?'适宽':Math.round(this.zoom*100)+'%';this.fit.setAttribute('aria-pressed',String(this.zoom==='fit'));
+    this.fit.disabled=this.less.disabled=this.more.disabled=this.searchToggle.disabled=this.figureSelect.disabled=!c;this.pageBox.value=n?String(n):'—';this.total.textContent='/ '+(c||'—');
+    this.zoomLabel.textContent=this.zoom==='fit'?'适宽':Math.round(this.zoom*100)+'%';this.fit.setAttribute('aria-pressed',String(this.zoom==='fit'));this.figureSelect.setAttribute('aria-pressed',String(this.areaMode&&this.areaPurpose==='figure'));
   }
   _key(e){
     if((e.ctrlKey||e.metaKey)&&!e.altKey&&e.key.toLowerCase()==='f'&&this.pageCount){e.preventDefault();this._showFind(true);return;}
-    if(e.key==='Escape'){if(!this.findBar.hidden)this._showFind(false);else this.clearSelection();return;}
+    if(e.key==='Escape'){if(!this.findBar.hidden)this._showFind(false);else if(this.areaMode)this.setAreaMode(false);else this.clearSelection();return;}
     if(e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||e.target.closest('button,input,textarea,select,[contenteditable=true]'))return;
     const target={ArrowLeft:this.num-1,ArrowRight:this.num+1,Home:1,End:this.pageCount}[e.key];if(target!=null){e.preventDefault();this.goToPage(target);}
   }
@@ -184,7 +196,8 @@ export class PdfReader {
   }
   _dispose(slot){
     slot.ver++;slot.rtask?.cancel();slot.textTask?.cancel();slot.rtask=slot.textTask=null;
-    slot.canvas=slot.text=slot.marks=slot.draft=slot.search=null;slot.state='blank';
+    if(this.hoverButton?.parentElement===slot.figures)this._hover(null);
+    slot.canvas=slot.text=slot.marks=slot.draft=slot.search=slot.figures=null;slot.figureRects=[];slot.state='blank';
     slot.sheet.replaceChildren(slot.ph);slot.ph.textContent='第 '+slot.n+' 页';slot.sheet.removeAttribute('data-ready');
   }
   _pump(s){
@@ -205,14 +218,52 @@ export class PdfReader {
     const canvas=slot.canvas=el('canvas','pd-r-canvas');canvas.setAttribute('aria-hidden','true');canvas.width=Math.max(1,Math.floor(v.width*dpr));canvas.height=Math.max(1,Math.floor(v.height*dpr));
     const text=slot.text=el('div','pd-r-text textLayer');text.style.setProperty('--total-scale-factor',String(v.scale*(p.userUnit||1)));
     slot.marks=el('div','pd-r-marks');slot.search=el('div','pd-r-search-marks');slot.draft=el('div','pd-r-draft');
-    slot.sheet.replaceChildren(canvas,slot.marks,slot.search,text,slot.draft);this._marks(slot);this._drawDraft(slot);
-    const task=slot.rtask=p.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport:v,transform:[canvas.width/v.width,0,0,canvas.height/v.height,0,0],background:'#ffffff'});
+    // Buttons supply keyboard focus; pointer hit-testing does not cover the
+    // selectable text layer with a transparent click interceptor.
+    slot.figures=el('div','pd-r-figures');
+    slot.sheet.replaceChildren(canvas,slot.marks,slot.search,text,slot.draft,slot.figures);this._marks(slot);this._drawDraft(slot);
+    // Recording every operator's bounds is expensive. Only do so for a
+    // first visit to a page with a possible caption, and reuse its text data.
+    const cached=slot.figureCache,content=!cached?await p.getTextContent().catch(()=>null):null;if(!live())return;
+    if(content&&!s.plain.has(slot.n))s.plain.set(slot.n,pageText(content.items));
+    const hasCaptions=!!content?.items.some(i=>captionKind(i.str));
+    const task=slot.rtask=p.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport:v,transform:[canvas.width/v.width,0,0,canvas.height/v.height,0,0],background:'#ffffff',recordImages:!cached,recordOperations:!cached&&hasCaptions});
     await task.promise;if(!live())return;slot.rtask=null;slot.sheet.dataset.ready='canvas';
+    // PDF.js caches imageCoordinates on the page after the first
+    // recordImages render; use that cache after zoom/resize re-renders too.
+    const images=cached||imageRects(p.imageCoordinates);
+    // Embedded images can be hit immediately. Vector figures are resolved
+    // after the text layer supplies a numbered Figure/Table caption.
+    this._figures(slot, images);
     try {
-      const t=slot.textTask=new TextLayer({textContentSource:p.streamTextContent(),container:text,viewport:v});
-      await t.render();if(!live())return;slot.textTask=null;slot.sheet.dataset.ready='true';this._drawSearch(slot);
+      const t=slot.textTask=new TextLayer({textContentSource:content||p.streamTextContent(),container:text,viewport:v});
+      await t.render();if(!live())return;slot.textTask=null;this._drawSearch(slot);
+      if(!cached&&hasCaptions&&p.recordedBBoxes){try{
+        const caps=figureCaptions(text,slot.sheet);
+        if(caps.length){
+          const list=await p.getOperatorList();if(!live())return;
+          const vectors=vectorRects(p.recordedBBoxes,list,caps,OPS);
+          if(vectors.length)this._figures(slot,figureTargets(images,vectors));
+        }
+      }catch{/* unsupported operator metadata: manual 框图提问 remains available */}}
+      if(live()){slot.figureCache=slot.figureRects;slot.sheet.dataset.ready='true';}
     }catch(e){if(!live())return;text.replaceChildren();this._status('第 '+slot.n+' 页文字层不可用；仍可阅读原页和框选批注。');}
     if(live())slot.state='ready';
+  }
+  _figures(slot, rects){
+    if(!slot?.figures)return;
+    slot.figures.replaceChildren();
+    slot.figureRects=Array.isArray(rects)?rects:[];
+    for(const [index,r] of slot.figureRects.entries()){
+      const b=el('button','pd-r-figure'); b.type='button'; b.setAttribute('aria-label','准备分析第 '+slot.n+' 页图像 '+(index+1));
+      showRect(b,r); b.addEventListener('click',e=>{if(!e.detail&&!this.areaMode&&slot.figures?.contains(b))this._activateFigure(slot,index);});slot.figures.append(b);
+    }
+  }
+  // An offscreen/partially drawn canvas cannot supply a faithful crop.
+  captureFigure(selection){
+    const page=Number(selection?.page), rect=selection?.rects?.[0], slot=this.current?.slots?.[page-1];
+    if(!slot?.canvas||!slot.sheet.dataset.ready||!rect)return null;
+    return cropCanvas(slot.canvas,rect);
   }
   async getPageText(n){
     const s=this.current;n=Number(n);if(!s?.doc||!Number.isInteger(n)||n<1||n>s.doc.numPages)return '';
@@ -250,7 +301,14 @@ export class PdfReader {
     }
     slot.marks.replaceChildren(f);
   }
-  setAreaMode(on){this.areaMode=!!on;this.root.classList.toggle('pd-r-area-mode',this.areaMode);this.gesture=this.pendingClick=null;this._drawDraft();}
+  setAreaMode(on,purpose='note'){
+    this.areaMode=!!on;this.areaPurpose=this.areaMode?(purpose==='figure'?'figure':'note'):'note';
+    this.root.classList.toggle('pd-r-area-mode',this.areaMode);this._hover(null);
+    this.figureSelect?.setAttribute('aria-pressed',String(this.areaMode&&this.areaPurpose==='figure'));
+    this.hooks.onAreaMode?.(this.areaMode?this.areaPurpose:null);
+    if(this.areaMode&&this.areaPurpose==='figure')this._status('拖出要提问的图表范围，松开后预览。按 Esc 取消。');
+    this.gesture=this.pendingClick=null;this._drawDraft();
+  }
   clearSelection(){
     const sel=window.getSelection();if(sel&&this.root.contains(sel.anchorNode))sel.removeAllRanges();
     const change=this.selected!=null;this.selected=null;this.gesture=this.pendingClick=null;this._drawDraft();if(change)this.hooks.onSelection?.(null);
@@ -265,22 +323,53 @@ export class PdfReader {
   }
   _press(e){
     if(e.button!==0||!e.isPrimary)return;const n=sheetFor(e.target),s=this.current?.slots[Number(n?.dataset.page)-1];if(!s||!this.sheets.contains(n))return;
-    if(this.areaMode){e.preventDefault();this.clearSelection();this.gesture={pid:e.pointerId,x:e.clientX,y:e.clientY,slot:s,rect:null};n.setPointerCapture(e.pointerId);}
-    else this.pendingClick={x:e.clientX,y:e.clientY,slot:s,pid:e.pointerId};
+    if(this.areaMode){e.preventDefault();this.clearSelection();this.gesture={pid:e.pointerId,x:e.clientX,y:e.clientY,slot:s,rect:null,purpose:this.areaPurpose};n.setPointerCapture(e.pointerId);}
+    else this.pendingClick={x:e.clientX,y:e.clientY,slot:s,ver:s.ver,pid:e.pointerId};
   }
-  _move(e){const g=this.gesture;if(!g||g.pid!==e.pointerId)return;g.rect=rect(g.x,g.y,e.clientX,e.clientY,g.slot.sheet.getBoundingClientRect());this._drawDraft(g.slot);}
+  _hover(b){
+    if(b===this.hoverButton)return;
+    if(this.hoverButton){this.hoverButton.classList.remove('pd-r-figure-hot');sheetFor(this.hoverButton)?.classList.remove('pd-r-over-figure');}
+    this.hoverButton=b;
+    if(b){b.classList.add('pd-r-figure-hot');sheetFor(b)?.classList.add('pd-r-over-figure');}
+  }
+  _figureIndex(slot,x,y){
+    const b=slot?.sheet.getBoundingClientRect();if(!b?.width||!b.height)return -1;
+    return (slot.figureRects||[]).findLastIndex(r=>pointInImage(r,(x-b.left)/b.width,(y-b.top)/b.height));
+  }
+  _move(e){
+    const g=this.gesture;
+    if(g){if(g.pid===e.pointerId){g.rect=rect(g.x,g.y,e.clientX,e.clientY,g.slot.sheet.getBoundingClientRect());this._drawDraft(g.slot);}return;}
+    const click=this.pendingClick;if(click?.pid===e.pointerId&&Math.hypot(click.x-e.clientX,click.y-e.clientY)>4)click.dragged=true;
+    if(this.areaMode||e.buttons||e.pointerType==='touch'){this._hover(null);return;}
+    const slot=this.current?.slots[Number(sheetFor(e.target)?.dataset.page)-1];
+    const i=this._figureIndex(slot,e.clientX,e.clientY);this._hover(slot?.figures?.children[i]||null);
+  }
   _release(e){
     const g=this.gesture;
     if(g&&g.pid===e.pointerId){
       e.preventDefault();this._move(e);this.gesture=null;if(g.slot.sheet.hasPointerCapture(e.pointerId))g.slot.sheet.releasePointerCapture(e.pointerId);
-      if(g.rect&&Math.abs(e.clientX-g.x)>=4&&Math.abs(e.clientY-g.y)>=4)this._select({page:g.slot.n,rects:[g.rect],quote:'',kind:'area'});else this._drawDraft();return;
+      if(g.rect&&Math.abs(e.clientX-g.x)>=4&&Math.abs(e.clientY-g.y)>=4){
+        if(g.purpose==='figure'){
+          const crop=this.captureFigure({page:g.slot.n,rects:[g.rect]});this.setAreaMode(false);
+          if(crop)this.hooks.onFigure?.({page:g.slot.n,rect:g.rect,...crop,index:1});
+          else this._status('无法读取此图像，请在已加载的 PDF 页面上重试。');
+        }else this._select({page:g.slot.n,rects:[g.rect],quote:'',kind:'area'});
+      }else this._drawDraft();return;
     }
     const click=this.pendingClick;if(!click||click.pid!==e.pointerId)return;this.pendingClick=null;const session=this.current;
     setTimeout(()=>{
-      if(this.current!==session||this._readSelection())return;const {slot}=click;if(Math.hypot(click.x-e.clientX,click.y-e.clientY)>4)return;
+      if(this.current!==session||click.slot.ver!==click.ver||this._readSelection())return;const {slot}=click;if(click.dragged||Math.hypot(click.x-e.clientX,click.y-e.clientY)>4)return;
       this.clearSelection();const b=slot.sheet.getBoundingClientRect(),x=(e.clientX-b.left)/b.width,y=(e.clientY-b.top)/b.height;
-      const hit=this.annotations.findLast(a=>Number(a.page)===slot.n&&a.rects?.some(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h));if(hit)this.hooks.onAnnotationClick?.(hit);
+      const hit=this.annotations.findLast(a=>Number(a.page)===slot.n&&a.rects?.some(r=>x>=r.x&&x<=r.x+r.w&&y>=r.y&&y<=r.y+r.h));
+      if(hit){this.hooks.onAnnotationClick?.(hit);return;}
+      const index=this._figureIndex(slot,e.clientX,e.clientY);if(index>=0)this._activateFigure(slot,index);
     },0);
+  }
+  _activateFigure(slot,index){
+    const r=slot?.figureRects?.[index];if(!slot||!r)return;
+    const crop=cropCanvas(slot.canvas,r);
+    if(!crop){this._status('无法读取此图像，请使用“框图提问”手动框选。');return;}
+    this.hooks.onFigure?.({page:slot.n,rect:r,...crop,index:index+1});
   }
   _readSelection(){
     const sel=window.getSelection();if(!sel?.rangeCount||sel.isCollapsed)return false;

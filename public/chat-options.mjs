@@ -39,7 +39,7 @@ export function chatOptions({api, onChange}) {
       for (const m of catalog) option(picker, 'id:' + m.id, m.id);
       // A previous choice remains usable while loading or when listing fails.
       if (!manual && model && !catalog.some(m => m.id === model)) option(picker, 'id:' + model, model);
-      if (!model && !manual && !catalog.length) option(picker, '', '正在获取模型…');
+      if (!model && !manual && !catalog.length) option(picker, '', busy?'正在获取模型…':'请选择模型…');
       option(picker, 'manual', '手动填写模型 ID…');
       picker.value = manual ? 'manual' : model ? 'id:' + model : '';
     }
@@ -65,7 +65,7 @@ export function chatOptions({api, onChange}) {
       : phase === 'failed' ? (problem + ' 可手动填写模型 ID。')
       : !catalog.length && phase === 'done' ? '网关未列出模型，可手动填写 ID。'
       : manual ? '手动 ID 未经列表验证，以网关为准。'
-      : catalog.length ? '网关列出 ' + catalog.length + ' 个模型' : '进入问答时获取模型列表。';
+      : catalog.length ? '网关列出 ' + catalog.length + ' 个模型' : '可打开模型选择器获取列表。';
     onChange?.();
   }
   async function fetchModels(force = false) {
@@ -102,6 +102,7 @@ export function chatOptions({api, onChange}) {
   });
   effortPicker.addEventListener('change', () => { effort = effortPicker.value; remember(); onChange?.(); });
   refresh.addEventListener('click', () => { void fetchModels(true); });
+  picker.addEventListener('focus', () => { void fetchModels(); });
   connect.addEventListener('click', () => $('settingsBtn').click());
   return {
     configure(next, reset = false) {
@@ -111,7 +112,9 @@ export function chatOptions({api, onChange}) {
       if (visible && conn.configured) void fetchModels();
       else render();
     },
-    show(open) { visible = open; if (visible) void fetchModels(); },
+    // Preparing a crop may reveal the composer, but must not contact the
+    // gateway, even for discovery. Opening the picker/tab explicitly still can.
+    show(open, discover = true) { visible = open && discover; if (visible) void fetchModels(); },
     selection() { return {model, effort}; },
     canSend() { return !!conn?.configured && !!model; }
   };
