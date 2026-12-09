@@ -31,6 +31,54 @@ export function captionKind(text) {
   const m=/^\s*(fig(?:ure)?\.?|table|图|表)\s*(?:[A-Z]?\d+|[IVX]+\b|[一二三四五六七八九十]+)/i.exec(text||'');
   return m?(/^(?:table|表)$/i.test(m[1])?'table':'figure'):null;
 }
+
+// Equations in PDFs are often ordinary text glyphs rather than embedded
+// images or painted vector paths.  Build a conservative target from the
+// rendered text line so the same local-canvas crop/preview flow used by
+// figures can prepare a formula without sending anything to the model yet.
+// `text` and `sheet` are deliberately DOM-shaped arguments instead of a
+// browser-specific dependency, which keeps this detector unit-testable.
+export function formulaRects(text,sheet) {
+  const page=sheet?.getBoundingClientRect?.();
+  if(!page?.width||!page.height||!text?.querySelectorAll)return [];
+  const lines=[];
+  for(const span of text.querySelectorAll('span[role=presentation]')) {
+    const value=String(span.textContent||'').trim(),b=span.getBoundingClientRect?.();
+    if(!value||!b?.width||!b.height||b.right<=page.left||b.left>=page.right||b.bottom<=page.top||b.top>=page.bottom)continue;
+    // Use the same-baseline grouping as caption detection, but keep the
+    // horizontal gap bounded so two prose columns cannot become one formula.
+    const line=lines.find(q=>Math.abs(q.top-b.top)<Math.max(3,b.height*.4)&&
+      b.left<=q.right+Math.max(16,b.height*2)&&Math.abs(q.column-(b.left-page.left)/page.width)<.1);
+    if(!line)lines.push({text:value,left:b.left,right:b.right,top:b.top,bottom:b.bottom,column:(b.left-page.left)/page.width});
+    else {line.text+=(b.left>line.right?' ':'')+value;line.left=Math.min(line.left,b.left);line.right=Math.max(line.right,b.right);line.top=Math.min(line.top,b.top);line.bottom=Math.max(line.bottom,b.bottom);}
+  }
+  const math=/[=<>≤≥≠≈≡∼∝±×÷·⋅∑∏∫√∞∂∇∀∃∈∉⊂⊆⊃⊇∪∩→←↔↦]/u;
+  const greek=/[α-ωΑ-Ω]/u;
+  const superscript=/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁱⁿ]/u;
+  const shortVariable=/\b[A-Za-z]\b/u, symbolicOperator=/[+\-−*/^_]/u;
+  const proseWord=/^(?:the|a|an|this|that|these|those|we|there|it|if|when|for|in|on|and|or|of|to|is|are|was|were|be|been|with|from|as|by|value|result|results|where|which|into|than|then)$/iu;
+  const words=s=>s.replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/u).filter(Boolean);
+  const out=[];
+  for(const line of lines) {
+    const value=line.text.replace(/\s+/gu,' ').trim();if(!value)continue;
+    if(/^\s*(?:fig(?:ure)?\.?|table|图|表)\b/i.test(value))continue;
+    const ws=words(value);if(ws.some(w=>w.length>1&&proseWord.test(w)))continue;
+    const hasRelation=math.test(value),hasMathGlyph=greek.test(value)||superscript.test(value)||/[\\^_{}]/u.test(value),symbolic=shortVariable.test(value)||symbolicOperator.test(value)||/[()[\]]/.test(value);
+    // A relation plus a short symbolic line catches `x = f(y)` and numbered
+    // display equations, while the glyph branch catches integral/summation
+    // formulas that have no ASCII relation. Long prose with an incidental
+    // equality is intentionally ignored.
+    if(!((hasRelation&&(hasMathGlyph||symbolic)&&(ws.length<=14)) ||
+      (hasMathGlyph&&ws.length<=14) ||
+      (!hasRelation&&symbolic&&ws.length<=10&&value.length<=80)))continue;
+    const padX=Math.min(page.width*.012,Math.max(3,(line.bottom-line.top)*.45));
+    const padY=Math.min(page.height*.008,Math.max(2,(line.bottom-line.top)*.25));
+    const left=Math.max(page.left,line.left-padX),top=Math.max(page.top,line.top-padY),right=Math.min(page.right,line.right+padX),bottom=Math.min(page.bottom,line.bottom+padY);
+    const r={x:Math.max(0,Math.min(1,(left-page.left)/page.width)),y:Math.max(0,Math.min(1,(top-page.top)/page.height)),w:Math.max(0,Math.min(1,(right-page.left)/page.width)-Math.max(0,Math.min(1,(left-page.left)/page.width))),h:Math.max(0,Math.min(1,(bottom-page.top)/page.height)-Math.max(0,Math.min(1,(top-page.top)/page.height)))};
+    if(r.w>=.025&&r.h>=.008&&!out.some(q=>Math.abs(q.x-r.x)<.004&&Math.abs(q.y-r.y)<.004&&Math.abs(q.w-r.w)<.008&&Math.abs(q.h-r.h)<.008))out.push(r);
+  }
+  return out.slice(0,MAX_TARGETS);
+}
 // Keep separate charts on mixed raster/vector pages. A near-identical PDF
 // border around a raster is the same figure, not another attachment target.
 export function figureTargets(images,vectors) {

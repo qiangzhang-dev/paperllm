@@ -81,7 +81,9 @@ canvas.hiddenCanvasElement { position: absolute; top: 0; left: 0; width: 0; heig
 .pd-r-figure { position: absolute; display: block; margin: 0; padding: 0; border: 1px solid transparent; border-radius: 3px; background: transparent; pointer-events: auto; cursor: zoom-in; }
 .pd-r-figure-hot, .pd-r-figure:focus-visible { border-color: #236d60; background: rgba(75, 157, 138, .10); outline: 2px solid rgba(35, 109, 96, .28); outline-offset: -2px; }
 .pd-r-over-figure { cursor: pointer; }
-.pd-r-figure-hot::after, .pd-r-figure:focus-visible::after { content: "点图提问"; position: absolute; top: 0; right: 0; padding: 2px 5px; background: #236d60; color: white; border-radius: 0 0 0 3px; font: 11px/1.4 sans-serif; }
+.pd-r-figure-hot::after, .pd-r-figure:focus-visible::after { content: attr(data-hint); position: absolute; top: 0; right: 0; padding: 2px 5px; background: #236d60; color: white; border-radius: 0 0 0 3px; font: 11px/1.4 sans-serif; }
+.pd-r-figure[data-kind="formula"] { border-radius: 2px; }
+.pd-r-figure[data-kind="formula"]:is(.pd-r-figure-hot, :focus-visible) { background: rgba(75, 157, 138, .08); }
 .pd-r-area-mode .pd-r-figures, .pd-r-area-mode .pd-r-figures * { pointer-events: none; }
 .pd-r-mark, .pd-r-draft > span, .pd-r-search-marks > span { position: absolute; display: block; box-sizing: border-box; margin: 0; padding: 0; border: 0; border-radius: 1px; min-width: 0; min-height: 0; box-shadow: none; }
 .pd-r-mark { background: var(--mark, #f6ca55); opacity: .52; }

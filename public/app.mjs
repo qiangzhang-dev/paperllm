@@ -47,13 +47,14 @@ function syncSend(){
  const unsupportedFigure=!!figureDraft&&settings.figureChat!==true;
  const gate=unsupportedFigure||!capable||needsUnmark||(!limited&&phase!=='ready'&&!(partial&&allow.checked));
  picker.disabled=!current||busy;
- $('limitedScope').textContent=figureDraft?(selected?'仅发送所选图片和选段':'仅发送所选图片'):selected?'仅发送这段选中文字':'仅发送当前页及相关片段';
- $('question').placeholder=figureDraft?'可输入具体问题，或直接按 Enter 发送「'+defaultFigureQuestion+'」':textPlaceholder;
+ const draftLabel=figureDraft?.kind==='formula'?'公式':'图片';
+ $('limitedScope').textContent=figureDraft?(selected?'仅发送所选'+draftLabel+'和选段':'仅发送所选'+draftLabel):selected?'仅发送这段选中文字':'仅发送当前页及相关片段';
+ $('question').placeholder=figureDraft?'可输入具体问题，或直接按 Enter 发送「'+(figureDraft.kind==='formula'?'请解释这个公式。':defaultFigureQuestion)+'」':textPlaceholder;
  const prepared=phase==='partial'?'已有 '+indexed+'/'+total+' 页完成索引，其余页不可查。':'';
  const readyInfo=automatic?(selected?'选段是提问起点，模型也可查阅本篇其他页。':chatQuote?'以标记页为起点，模型也可查阅本篇其他页。':'模型可自行在本篇搜索、翻页取证，不受当前页限制。')+'可能产生多次模型请求。':resume?'点击发送后会重新从头阅读，长文先确认预计请求次数。':'将使用全部可读正文；长文会先确认分段请求次数。';
  $('scopeStatus').textContent=!current?'请先打开文献。'
    :unsupportedFigure?(checkedSettings?'当前服务不支持图片提问。请重新启动 PaperDesk 并刷新页面。':'正在确认本机服务是否支持图片提问…')
-   :limited&&figureDraft?'只发送问题、所选图片'+(selected?'和选段':'')+'，不查阅其他原文。'
+   :limited&&figureDraft?'只发送问题、所选'+draftLabel+(selected?'和选段':'')+'，不查阅其他原文。'
    :limited?(selected?'只发送你的问题和这段选中文字，不查其他原文。':'只发送本页和少量相关摘录，模型不能追加查阅。')
    :!checkedSettings?'正在确认本机服务的查阅能力…'
    :!capable?'当前服务不支持'+(automatic?'模型按需查阅':'逐段通读')+'。请停止并重新启动 PaperDesk，然后刷新本页。'
@@ -116,8 +117,9 @@ function prepareFigure(figure){
  // the paper history.
  if(settings.figureChat===false){hint('当前服务不支持图像提问，请重启 PaperDesk 后刷新。');return;}
  if(figure.dataUrl.length>MAX_FIGURE_URL||figure.width>2400||figure.height>2400){hint('图像太大，请缩小框选区域后重试。');return;}
- figureDraft={page:Number(figure.page)||filePage(),index:Number(figure.index)||1,rect:figure.rect||null,width:Number(figure.width)||0,height:Number(figure.height)||0,dataUrl:figure.dataUrl};
- setTab('chat',false);renderChat();$('question').focus();hint('图表已加入待发送区。可输入问题，或直接按 Enter 请模型解释。');
+ const kind=figure.kind==='formula'?'formula':'figure';
+ figureDraft={page:Number(figure.page)||filePage(),index:Number(figure.index)||1,kind,rect:figure.rect||null,width:Number(figure.width)||0,height:Number(figure.height)||0,dataUrl:figure.dataUrl};
+ setTab('chat',false);renderChat();$('question').focus();hint((kind==='formula'?'公式':'图表')+'已加入待发送区。可输入问题，或直接按 Enter 请模型解释。');
 }
 function resetComposer(){selection=null;editingNote=null;area=false;reader?.setAreaMode?.(false);$('area').setAttribute('aria-pressed','false');$('composer').hidden=true;$('noteBody').value='';$('noteColor').value='yellow';reader?.clearSelection?.();}
 // A reader selection is only a focus for the next action.  It must not
@@ -210,7 +212,7 @@ function renderChat(){const box=$('history');box.replaceChildren();if(!messages.
  const badge=$('quoteBadge');badge.hidden=!chatQuote&&!figureDraft&&!pendingFullRead;badge.replaceChildren();
  if(chatQuote)badge.append(el('p',chatQuote.quote?'提问起点 · 第 '+chatQuote.page+' 页选段：'+chatQuote.quote.slice(0,70):'提问起点 · 第 '+chatQuote.page+' 页','muted small'));
  if(figureDraft){
-   const row=el('div',null,'figureDraftRow'),img=el('img',null,'figureDraftPreview');img.src=figureDraft.dataUrl;img.alt='待发送的论文图像 · 第 '+figureDraft.page+' 页';row.append(img,el('span','待发送 · 第 '+figureDraft.page+' 页','muted small'),button('移除图片','smallBtn',clearFigure));badge.append(row);
+   const label=figureDraft.kind==='formula'?'公式':'图表',row=el('div',null,'figureDraftRow'),img=el('img',null,'figureDraftPreview');img.src=figureDraft.dataUrl;img.alt='待发送的论文'+label+' · 第 '+figureDraft.page+' 页';row.append(img,el('span','待发送'+label+' · 第 '+figureDraft.page+' 页','muted small'),button('移除图片','smallBtn',clearFigure));badge.append(row);
  }
  if(pendingFullRead){resumeCancelButton=button('取消这次通读','smallBtn',()=>{if(!busyChats.has(current?.id)){clearFullRead({restoreDraft:true});renderChat();}});resumeCancelButton.disabled=busyChats.has(current?.id);badge.append(resumeCancelButton);}
  else if(chatQuote)badge.append(button('移除标记','smallBtn',()=>{chatQuote=null;renderChat();}));}
@@ -294,9 +296,10 @@ $('askSelection').onclick=()=>{
 $('chatScope').onchange=()=>{clearFullRead({restoreScope:false});$('allowPartialIndex').checked=false;renderChat();};
 $('allowPartialIndex').onchange=syncSend;
 $('exportBtn').onclick=()=>{if(!current)return;const a=document.createElement('a');a.href=paperPath(current.id)+'/export';a.download=current.title+'.md';a.click();};
-$('send').onclick=guarded(async()=>{if(!current||$('send').disabled||!choices.canSend())return;const id=current.id,figure=figureDraft,draft=$('question').value.trim(),q=draft||(figure?defaultFigureQuestion:'');if(!q){inlineError('chatError','请先输入问题。');$('question').focus();return;}if(busyChats.has(id))return;const quote=chatQuote,requested=choices.selection();busyChats.add(id);inlineError('chatError');syncSend();
+$('send').onclick=guarded(async()=>{if(!current||$('send').disabled||!choices.canSend())return;const id=current.id,figure=figureDraft,draft=$('question').value.trim(),q=draft||(figure?(figure.kind==='formula'?'请解释这个公式。':defaultFigureQuestion):'');if(!q){inlineError('chatError','请先输入问题。');$('question').focus();return;}if(busyChats.has(id))return;const quote=chatQuote,requested=choices.selection();busyChats.add(id);inlineError('chatError');syncSend();
  const scope=$('chatScope').value,revision=settings.connectionRevision,resume=scope==='thorough'&&pendingFullRead?.id===id?pendingFullRead:null;
- const payload={question:q,page:quote?.page||figure?.page||(resume?undefined:filePage()),quote:resume?'':quote?.quote||'',scope,expectedPages:textIndex?.total||undefined,allowPartial:textIndex?.phase==='partial'&&$('allowPartialIndex').checked,...requested,...(figure?{figure}:{})};
+ const wireFigure=figure?(({kind,...rest})=>rest)(figure):null;
+ const payload={question:q,page:quote?.page||figure?.page||(resume?undefined:filePage()),quote:resume?'':quote?.quote||'',scope,expectedPages:textIndex?.total||undefined,allowPartial:textIndex?.phase==='partial'&&$('allowPartialIndex').checked,...requested,...(wireFigure?{figure:wireFigure}:{})};
  if(resume&&quote?.quote)payload.readFocus={page:quote.page,quote:quote.quote};
  const send=extra=>api(paperPath(id)+'/chat',{method:'POST',json:{...payload,...extra}});
  try{let res;try{res=await send();}catch(err){

@@ -2,7 +2,7 @@
 // the visible page, so resizing and drawing never change stored positions.
 import { getDocument, GlobalWorkerOptions, PasswordResponses, TextLayer, OPS } from './vendor/pdfjs/pdf.min.mjs';
 import { titleFromPdf } from './paper-title.mjs';
-import { imageRects, vectorRects, figureTargets, cropCanvas, pointInImage, captionKind } from './figure-capture.mjs';
+import { imageRects, vectorRects, figureTargets, formulaRects, cropCanvas, pointInImage, captionKind } from './figure-capture.mjs';
 const assets = new URL('./vendor/pdfjs/', import.meta.url);
 GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', assets).href;
 function loadPdf(url, extra = {}) {
@@ -218,7 +218,7 @@ export class PdfReader {
   _dispose(slot){
     slot.ver++;slot.rtask?.cancel();slot.textTask?.cancel();slot.rtask=slot.textTask=null;
     if(this.hoverButton?.parentElement===slot.figures)this._hover(null);
-    slot.canvas=slot.text=slot.marks=slot.draft=slot.search=slot.figures=null;slot.figureRects=[];slot.state='blank';
+    slot.canvas=slot.text=slot.marks=slot.draft=slot.search=slot.figures=null;slot.figureRects=[];slot.figureKinds=[];slot.state='blank';
     slot.sheet.replaceChildren(slot.ph);slot.ph.textContent='第 '+slot.n+' 页';slot.sheet.removeAttribute('data-ready');
   }
   _pump(s){
@@ -255,28 +255,40 @@ export class PdfReader {
     // PDF.js caches imageCoordinates on the page after the first
     // recordImages render; use that cache after zoom/resize re-renders too.
     const images=cached||imageRects(p.imageCoordinates);
-    // Embedded images can be hit immediately. Vector figures are resolved
-    // after the text layer supplies a numbered Figure/Table caption.
+    // Embedded images can be hit immediately. Vector figures and formulas are
+    // resolved after the text layer supplies captions and positioned glyphs.
     this._figures(slot, images);
     try {
       const t=slot.textTask=new TextLayer({textContentSource:content||p.streamTextContent(),container:text,viewport:v});
       await t.render();if(!live())return;slot.textTask=null;this._drawSearch(slot);
+      const formulas=formulaRects(text,slot.sheet).map(rect=>({rect,kind:'formula'}));
+      let targets=images.map(rect=>({rect,kind:'figure'}));
       if(p.recordedBBoxes){try{
           const caps=figureCaptions(text,slot.sheet,content?.items);
           const list=await p.getOperatorList();if(!live())return;
           const vectors=vectorRects(p.recordedBBoxes,list,caps,OPS);
-          if(vectors.length||(!hasCaptionHint&&images.length===0))this._figures(slot,figureTargets(images,vectors));
+          if(vectors.length||(!hasCaptionHint&&images.length===0))targets=figureTargets(images,vectors).map(rect=>({rect,kind:'figure'}));
       }catch{/* unsupported operator metadata: manual 框图提问 remains available */}}
-      if(live()){slot.figureCache=slot.figureRects;slot.sheet.dataset.ready='true';}
+      // A formula embedded inside a raster/vector chart is already covered
+      // by the chart target; avoid stacking a tiny equation button on top of
+      // the larger figure and keep the hit target unambiguous.
+      const formulaOnly=formulas.filter(f=>!targets.some(t=>{
+        const a=f.rect,b=t.rect,ix=Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),iy=Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
+        return ix*iy>=a.w*a.h*.65;
+      }));
+      this._figures(slot,[...targets,...formulaOnly]);
+      if(live()){slot.figureCache=images;slot.sheet.dataset.ready='true';}
     }catch(e){if(!live())return;text.replaceChildren();this._status('第 '+slot.n+' 页文字层不可用；仍可阅读原页和框选批注。');}
     if(live())slot.state='ready';
   }
   _figures(slot, rects){
     if(!slot?.figures)return;
     slot.figures.replaceChildren();
-    slot.figureRects=Array.isArray(rects)?rects:[];
+    const targets=(Array.isArray(rects)?rects:[]).map(v=>v?.rect?{rect:v.rect,kind:v.kind==='formula'?'formula':'figure'}:{rect:v,kind:'figure'}).filter(v=>v.rect);
+    slot.figureRects=targets.map(v=>v.rect);slot.figureKinds=targets.map(v=>v.kind);
     for(const [index,r] of slot.figureRects.entries()){
-      const b=el('button','pd-r-figure'); b.type='button'; b.setAttribute('aria-label','准备分析第 '+slot.n+' 页图像 '+(index+1));
+      const kind=slot.figureKinds[index],label=kind==='formula'?'公式':'图像';
+      const b=el('button','pd-r-figure'); b.type='button';b.dataset.kind=kind;b.dataset.hint=kind==='formula'?'点公式预览':'点图提问'; b.setAttribute('aria-label','准备分析第 '+slot.n+' 页'+label+' '+(index+1));
       showRect(b,r); b.addEventListener('click',e=>{if(!e.detail&&!this.areaMode&&slot.figures?.contains(b))this._activateFigure(slot,index);});slot.figures.append(b);
     }
   }
@@ -390,7 +402,7 @@ export class PdfReader {
     const r=slot?.figureRects?.[index];if(!slot||!r)return;
     const crop=cropCanvas(slot.canvas,r);
     if(!crop){this._status('无法读取此图像，请使用“框图提问”手动框选。');return;}
-    this.hooks.onFigure?.({page:slot.n,rect:r,...crop,index:index+1});
+    this.hooks.onFigure?.({page:slot.n,rect:r,...crop,index:index+1,kind:slot.figureKinds?.[index]||'figure'});
   }
   _readSelection(){
     const sel=window.getSelection();if(!sel?.rangeCount||sel.isCollapsed)return false;

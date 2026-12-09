@@ -27,6 +27,34 @@ test('malformed image coordinate records never create a target', async () => {
   assert.deepEqual(imageRects([0, 0, .001, 0, 0, .001]), []);
 });
 
+test('formula text lines become bounded clickable targets without tagging prose', async () => {
+  const { formulaRects } = await import('../public/figure-capture.mjs');
+  const sheet={getBoundingClientRect:()=>({left:0,top:0,right:1000,bottom:1400,width:1000,height:1400})};
+  const spans=[
+    {textContent:'x',getBoundingClientRect:()=>({left:380,top:400,right:392,bottom:424,width:12,height:24})},
+    {textContent:'=',getBoundingClientRect:()=>({left:400,top:400,right:416,bottom:424,width:16,height:24})},
+    {textContent:'f(y)',getBoundingClientRect:()=>({left:424,top:400,right:480,bottom:424,width:56,height:24})},
+    {textContent:'The value is x = 4 in this sentence and should remain ordinary prose.',getBoundingClientRect:()=>({left:80,top:500,right:720,bottom:520,width:640,height:20})},
+    {textContent:'The result = 4.',getBoundingClientRect:()=>({left:80,top:540,right:220,bottom:560,width:140,height:20})},
+  ];
+  const rects=formulaRects({querySelectorAll:()=>spans},sheet);
+  assert.equal(rects.length,1);
+  assert.ok(rects[0].x>.35&&rects[0].x<.4);
+  assert.ok(rects[0].w>.09&&rects[0].w<.13);
+  assert.ok(rects[0].h>.015&&rects[0].h<.03);
+});
+
+test('symbol-only display formulas such as a plus b are clickable', async () => {
+  const { formulaRects } = await import('../public/figure-capture.mjs');
+  const sheet={getBoundingClientRect:()=>({left:0,top:0,right:1000,bottom:1400,width:1000,height:1400})};
+  const spans=[
+    {textContent:'a + b',getBoundingClientRect:()=>({left:420,top:700,right:490,bottom:724,width:70,height:24})},
+  ];
+  const rects=formulaRects({querySelectorAll:()=>spans},sheet);
+  assert.equal(rects.length,1);
+  assert.ok(rects[0].w>.06&&rects[0].h>.01);
+});
+
 const ops={stroke:20,fill:22,clip:29,constructPath:91,rawFillPath:94,beginAnnotation:80,endAnnotation:81};
 function vectorFixture(rows) {
   return [{length:rows.length,minX:i=>rows[i][2],minY:i=>rows[i][3],maxX:i=>rows[i][4],maxY:i=>rows[i][5],isEmpty:()=>false},
