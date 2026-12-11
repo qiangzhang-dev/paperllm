@@ -55,6 +55,91 @@ test('symbol-only display formulas such as a plus b are clickable', async () => 
   assert.ok(rects[0].w>.06&&rects[0].h>.01);
 });
 
+function detectFormulas(items, scale = 1) {
+  const bounds = (x, y, w, h) => ({
+    left: 30 + x * scale, right: 30 + (x + w) * scale,
+    top: -120 + y * scale, bottom: -120 + (y + h) * scale,
+    width: w * scale, height: h * scale,
+  });
+  const sheet = { getBoundingClientRect: () => bounds(0, 0, 800, 1000) };
+  const spans = items.map(([textContent, x, y, w, h]) => ({
+    textContent, getBoundingClientRect: () => bounds(x, y, w, h),
+  }));
+  return import('../public/figure-capture.mjs').then(({ formulaRects }) =>
+    formulaRects({ querySelectorAll: () => spans }, sheet));
+}
+
+// Check the corners of every text span. A crop that contains the center of
+// a superscript or limit can still cut its final character in half.
+function encloses(rect, [, x, y, w, h]) {
+  return rect.x * 800 <= x && (rect.x + rect.w) * 800 >= x + w &&
+    rect.y * 1000 <= y && (rect.y + rect.h) * 1000 >= y + h;
+}
+
+test('nested fractions, summation limits and scripts form one crop in visual order at any zoom', async () => {
+  const terms = [
+    ['A', 124, 158, 11, 16], ['ij', 136, 164, 9, 11], ['= exp', 153, 158, 42, 16],
+    ['(', 195, 147, 9, 25], ['−', 205, 158, 11, 16],
+    ['1', 222, 146, 9, 14], ['−', 234, 146, 10, 14],
+    ['h', 253, 137, 8, 12], ['(j)', 261, 135, 10, 9],
+    ['∥h∥', 245, 150, 36, 11], ['σ', 244, 170, 9, 15], [')', 284, 148, 9, 24],
+    ['+', 303, 158, 10, 16], ['∑', 320, 149, 18, 26], ['N', 325, 137, 9, 11],
+    ['j=1', 318, 177, 22, 11], ['D', 345, 158, 11, 16], ['−1/2', 356, 152, 22, 11],
+  ];
+  const prose = [['The preceding sentence.', 120, 111, 235, 16], ['where σ is the scale.', 120, 202, 230, 16]];
+  const rects = await detectFormulas([...terms, ...prose]);
+  assert.equal(rects.length, 1);
+  for (const item of terms) assert.ok(encloses(rects[0], item), item[0]);
+  assert.ok(rects[0].y * 1000 > 127 && (rects[0].y + rects[0].h) * 1000 < 202);
+  for (const zoom of [.5, 2]) {
+    assert.deepEqual(await detectFormulas([...prose, ...terms].reverse(), zoom), rects);
+  }
+});
+
+test('neighboring numbered equations keep their own scripts, numbers and columns', async () => {
+  const equations = [
+    [['x', 120, 300, 10, 16], ['i', 131, 308, 6, 10], ['= a + b', 145, 300, 55, 16], ['(1)', 330, 300, 20, 16]],
+    [['y', 120, 325, 10, 16], ['j', 131, 333, 6, 10], ['= c + d', 145, 325, 55, 16], ['(2)', 330, 325, 20, 16]],
+    [['p = q', 420, 300, 60, 16], ['2', 482, 294, 7, 10], ['(3)', 682, 300, 20, 16]],
+  ];
+  const rects = await detectFormulas(equations.flat().reverse());
+  assert.equal(rects.length, equations.length);
+  for (const equation of equations) {
+    assert.equal(rects.filter(r => equation.every(t => encloses(r, t))).length, 1);
+  }
+  assert.ok(rects.every(r => r.x > .5 || r.x + r.w < .5));
+});
+
+test('inline formulas stop at intervening prose and do not expose a dangling equality', async () => {
+  const first = ['loss', 122, 500, 31, 16], second = ['rate', 270, 500, 30, 16];
+  const rows = [
+    ['We use', 64, 500, 54, 16], first, ['= 0', 159, 500, 23, 16],
+    ['and then', 188, 500, 71, 16], second, ['= 1', 304, 500, 27, 16],
+    ['with', 335, 500, 32, 16], ['N =', 620, 560, 31, 16],
+  ];
+  const rects = await detectFormulas(rows);
+  assert.equal(rects.length, 2);
+  assert.ok(encloses(rects[0], first) && encloses(rects[1], second));
+  assert.ok((rects[0].x + rects[0].w) * 800 < 188 && rects[1].x * 800 > 259);
+});
+
+test('inline crops use neighboring text baselines when a TeX delimiter has an offset text box', async () => {
+  const operands = [['K', 131, 514, 10, 15], ['= max', 148, 514, 43, 15],
+    ['2,', 198, 514, 12, 15], ['arg max', 212, 514, 57, 15], ['i', 252, 527, 4, 10],
+    ['x + 1', 270, 514, 57, 15]];
+  const rows = [
+    ['The preceding line of prose.', 96, 495, 300, 15], ['set as', 96, 514, 32, 15],
+    ...operands, ['\u0000', 191, 502, 10, 15], ['\u0001', 327, 502, 10, 15],
+    ['to ensure', 338, 514, 65, 15], ['clear separation.', 96, 540, 260, 15],
+  ];
+  const rects = await detectFormulas(rows);
+  assert.equal(rects.length, 1);
+  const [r] = rects;
+  assert.ok(operands.every(op => encloses(r, op)));
+  assert.ok(r.y * 1000 >= 510 && (r.y + r.h) * 1000 <= 540);
+  assert.ok(r.x * 800 >= 128 && (r.x + r.w) * 800 <= 338.001);
+});
+
 const ops={stroke:20,fill:22,clip:29,constructPath:91,rawFillPath:94,beginAnnotation:80,endAnnotation:81};
 function vectorFixture(rows) {
   return [{length:rows.length,minX:i=>rows[i][2],minY:i=>rows[i][3],maxX:i=>rows[i][4],maxY:i=>rows[i][5],isEmpty:()=>false},

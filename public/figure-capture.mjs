@@ -32,52 +32,191 @@ export function captionKind(text) {
   return m?(/^(?:table|表)$/i.test(m[1])?'table':'figure'):null;
 }
 
-// Equations in PDFs are often ordinary text glyphs rather than embedded
-// images or painted vector paths.  Build a conservative target from the
-// rendered text line so the same local-canvas crop/preview flow used by
-// figures can prepare a formula without sending anything to the model yet.
-// `text` and `sheet` are deliberately DOM-shaped arguments instead of a
-// browser-specific dependency, which keeps this detector unit-testable.
-export function formulaRects(text,sheet) {
-  const page=sheet?.getBoundingClientRect?.();
-  if(!page?.width||!page.height||!text?.querySelectorAll)return [];
-  const lines=[];
-  for(const span of text.querySelectorAll('span[role=presentation]')) {
-    const value=String(span.textContent||'').trim(),b=span.getBoundingClientRect?.();
-    if(!value||!b?.width||!b.height||b.right<=page.left||b.left>=page.right||b.bottom<=page.top||b.top>=page.bottom)continue;
-    // Use the same-baseline grouping as caption detection, but keep the
-    // horizontal gap bounded so two prose columns cannot become one formula.
-    const line=lines.find(q=>Math.abs(q.top-b.top)<Math.max(3,b.height*.4)&&
-      b.left<=q.right+Math.max(16,b.height*2)&&Math.abs(q.column-(b.left-page.left)/page.width)<.1);
-    if(!line)lines.push({text:value,left:b.left,right:b.right,top:b.top,bottom:b.bottom,column:(b.left-page.left)/page.width});
-    else {line.text+=(b.left>line.right?' ':'')+value;line.left=Math.min(line.left,b.left);line.right=Math.max(line.right,b.right);line.top=Math.min(line.top,b.top);line.bottom=Math.max(line.bottom,b.bottom);}
+// PDF.js positions scripts, fraction terms and large delimiters independently.
+// Use local glyph heights for all joins so a zoom or a change of page width
+// does not change which parts of an expression are clickable.
+const mathOperator = /[=<>≤≥≠≈≡∼∝±+−×÷·⋅∑∏∫√∞∂∇∀∃∈∉⊂⊆⊃⊇∪∩→←↔↦∥*/^_{}⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻α-ωΑ-Ω]/u;
+const relation = /[=<>≤≥≠≈≡∝↔]/u;
+const proseWord = /\b(?:the|an|this|that|these|those|we|there|it|if|when|for|in|on|and|or|of|to|is|are|was|were|be|been|with|from|as|by|where|which|into|than|then|here)\b/iu;
+const mathFunction = /^(?:arg|min|max|log|ln|exp|sin|cos|tan|cot|lim|sup|inf|det|diag|tr|mod|gcd|sgn|sum|prod|argmin|argmax|softmax)$/iu;
+const equationNumber = /^\(\s*\d+(?:\s*\.\s*\d+)*\s*[a-z]?\s*\)$/iu;
+
+function mathPart(value) {
+  if (proseWord.test(value) || captionKind(value)) return false;
+  const symbolic = mathOperator.test(value) || /\p{L}\s*\(/u.test(value);
+  // "Precision = Correct / Predicted" contains named operands separated by
+  // operators. A sequence of ordinary words belongs to the surrounding text.
+  const phrases = value.match(/\p{L}{3,}(?:\s+\p{L}{3,})*/gu) || [];
+  return phrases.every(phrase => {
+    const names = phrase.split(/\s+/u).filter(w => !mathFunction.test(w) && !/^[A-Z]+$/u.test(w));
+    return !names.length || (symbolic && names.length === 1);
+  });
+}
+
+function extendBounds(target, part) {
+  target.left = Math.min(target.left, part.left);
+  target.right = Math.max(target.right, part.right);
+  target.top = Math.min(target.top, part.top);
+  target.bottom = Math.max(target.bottom, part.bottom);
+}
+
+// Build horizontal runs in visual order. A prose span ends the current run,
+// even when the next piece of mathematics is only a few pixels away.
+function formulaRuns(glyphs, pageWidth) {
+  glyphs.sort((a, b) => a.cy - b.cy || a.left - b.left);
+  const bands = [];
+  for (const glyph of glyphs) {
+    let band = bands.at(-1);
+    if (!band || glyph.cy - band.cy > .33 * Math.min(glyph.em, band.em)) {
+      band = { cy: glyph.cy, em: glyph.em, glyphs: [] };
+      bands.push(band);
+    }
+    band.glyphs.push(glyph);
   }
-  const math=/[=<>≤≥≠≈≡∼∝±×÷·⋅∑∏∫√∞∂∇∀∃∈∉⊂⊆⊃⊇∪∩→←↔↦]/u;
-  const greek=/[α-ωΑ-Ω]/u;
-  const superscript=/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁱⁿ]/u;
-  const shortVariable=/\b[A-Za-z]\b/u, symbolicOperator=/[+\-−*/^_]/u;
-  const proseWord=/^(?:the|a|an|this|that|these|those|we|there|it|if|when|for|in|on|and|or|of|to|is|are|was|were|be|been|with|from|as|by|value|result|results|where|which|into|than|then)$/iu;
-  const words=s=>s.replace(/[^\p{L}\p{N}]+/gu,' ').trim().split(/\s+/u).filter(Boolean);
-  const out=[];
-  for(const line of lines) {
-    const value=line.text.replace(/\s+/gu,' ').trim();if(!value)continue;
-    if(/^\s*(?:fig(?:ure)?\.?|table|图|表)\b/i.test(value))continue;
-    const ws=words(value);if(ws.some(w=>w.length>1&&proseWord.test(w)))continue;
-    const hasRelation=math.test(value),hasMathGlyph=greek.test(value)||superscript.test(value)||/[\\^_{}]/u.test(value),symbolic=shortVariable.test(value)||symbolicOperator.test(value)||/[()[\]]/.test(value);
-    // A relation plus a short symbolic line catches `x = f(y)` and numbered
-    // display equations, while the glyph branch catches integral/summation
-    // formulas that have no ASCII relation. Long prose with an incidental
-    // equality is intentionally ignored.
-    if(!((hasRelation&&(hasMathGlyph||symbolic)&&(ws.length<=14)) ||
-      (hasMathGlyph&&ws.length<=14) ||
-      (!hasRelation&&symbolic&&ws.length<=10&&value.length<=80)))continue;
-    const padX=Math.min(page.width*.012,Math.max(3,(line.bottom-line.top)*.45));
-    const padY=Math.min(page.height*.008,Math.max(2,(line.bottom-line.top)*.25));
-    const left=Math.max(page.left,line.left-padX),top=Math.max(page.top,line.top-padY),right=Math.min(page.right,line.right+padX),bottom=Math.min(page.bottom,line.bottom+padY);
-    const r={x:Math.max(0,Math.min(1,(left-page.left)/page.width)),y:Math.max(0,Math.min(1,(top-page.top)/page.height)),w:Math.max(0,Math.min(1,(right-page.left)/page.width)-Math.max(0,Math.min(1,(left-page.left)/page.width))),h:Math.max(0,Math.min(1,(bottom-page.top)/page.height)-Math.max(0,Math.min(1,(top-page.top)/page.height)))};
-    if(r.w>=.025&&r.h>=.008&&!out.some(q=>Math.abs(q.x-r.x)<.004&&Math.abs(q.y-r.y)<.004&&Math.abs(q.w-r.w)<.008&&Math.abs(q.h-r.h)<.008))out.push(r);
+
+  const runs = [];
+  for (const band of bands) {
+    const row = band.glyphs.sort((a, b) => a.left - b.left);
+    let run;
+    for (const [i, glyph] of row.entries()) {
+      const prev = row[i - 1], next = row[i + 1];
+      // A separately typeset identifier such as "loss" can be the operand of
+      // an adjacent relation even if its font looks just like a prose word.
+      const namedOperand = /^\p{L}+$/u.test(glyph.value) && !proseWord.test(glyph.value) &&
+        ((next && next.left - glyph.right < glyph.em && relation.test(next.value[0])) ||
+         (prev && glyph.left - prev.right < glyph.em && relation.test(prev.value.at(-1))));
+      if (!glyph.math && !namedOperand) {
+        if (run && glyph.left - run.right < glyph.em * .7) run.inline = true;
+        run = null;
+        continue;
+      }
+      glyph.math = true;
+      const gap = Math.min(pageWidth * .035, glyph.em * 1.55);
+      if (!run || glyph.left - run.right > gap) {
+        const previous = run;
+        run = { ...glyph, band, previous, value: '', inline: !!prev && !prev.math && glyph.left - prev.right < glyph.em * .7 };
+        if (previous) previous.next = run;
+        runs.push(run);
+      }
+      extendBounds(run, glyph);
+      run.em = Math.max(run.em, glyph.em);
+      run.value += (run.value ? ' ' : '') + glyph.value;
+    }
   }
-  return out.slice(0,MAX_TARGETS);
+  // A margin number can be far from its equation. Associate it along the
+  // unobstructed baseline, but keep the whitespace out of vertical joins.
+  return runs.filter(run => {
+    if (run.inline || !equationNumber.test(run.value)) return true;
+    const body = [run.previous, run.next].find(other => other && !other.inline &&
+      !equationNumber.test(other.value) &&
+      Math.max(run.left - other.right, other.left - run.right) <= Math.min(pageWidth * .3, run.em * 15));
+    if (!body) return true;
+    body.number = run;
+    return false;
+  }).sort((a, b) => a.top - b.top || a.left - b.left);
+}
+
+function component(run) {
+  let root = run;
+  while (root.parent) root = root.parent;
+  if (root !== run) run.parent = root;
+  return root;
+}
+
+function formulaGroups(runs) {
+  // Two independent equalities on adjacent baselines remain separate. A
+  // smaller equality under a summation sign is a limit, not another row.
+  for (const run of runs) {
+    const pos = run.value.search(relation);
+    if (pos > 0 && /[\p{L}\p{N}]/u.test(run.value.slice(0, pos))) run.anchor = run;
+  }
+  for (const [i, a] of runs.entries()) {
+    for (let j = i + 1; j < runs.length; j++) {
+      const b = runs[j];
+      if (b.top - a.bottom > a.em * .72) break;
+      if (a.band === b.band || (equationNumber.test(a.value) && equationNumber.test(b.value))) continue;
+      const em = Math.max(a.em, b.em), dy = Math.abs(a.cy - b.cy);
+      const dx = Math.max(0, a.left - b.right, b.left - a.right);
+      if (dx > em * (dy < em * .65 ? 1.55 : .72)) continue;
+      if ((a.inline || b.inline) && dy > em * .85 && Math.min(a.em, b.em) > em * .8) continue;
+      const first = component(a), second = component(b);
+      if (first === second) continue;
+      const p = first.anchor, q = second.anchor;
+      if (p && q && Math.abs(p.cy - q.cy) > Math.max(p.em, q.em) * .75 &&
+          Math.min(p.em, q.em) > Math.max(p.em, q.em) * .82) continue;
+      second.parent = first;
+      if (q && (!p || q.em > p.em)) first.anchor = q;
+    }
+  }
+
+  const groups = new Map();
+  for (const run of runs) {
+    const key = component(run);
+    let group = groups.get(key);
+    if (!group) {
+      group = { ...run, terms: [], minEm: run.em, contentTop: Infinity, contentBottom: -Infinity };
+      groups.set(key, group);
+    }
+    extendBounds(group, run);
+    if (run.number) extendBounds(group, run.number);
+    group.em = Math.max(group.em, run.em);
+    group.minEm = Math.min(group.minEm, run.em);
+    group.inline ||= run.inline;
+    if (/[^\s\u0000-\u001f]/u.test(run.value)) {
+      group.contentTop = Math.min(group.contentTop, run.top);
+      group.contentBottom = Math.max(group.contentBottom, run.bottom);
+    }
+    group.terms.push(run.value);
+  }
+  return [...groups.values()];
+}
+
+function formulaBox(group, page, prose) {
+  const padX = group.em * .35, padY = group.em * .20;
+  let left = group.left - padX, right = group.right + padX;
+  let top = group.top - padY, bottom = group.bottom + padY;
+  // The text layer can place an unmapped TeX delimiter above its painted
+  // position. In a paragraph, use the surrounding words to bound the crop
+  // while preserving every operand, superscript and limit.
+  if (group.inline) for (const word of prose) {
+    if (word.cy >= group.contentTop && word.cy <= group.contentBottom) {
+      if (word.left < group.left) left = Math.min(group.left, Math.max(left, word.right));
+      if (word.right > group.right) right = Math.max(group.right, Math.min(right, word.left));
+    } else if (word.right > group.left && word.left < group.right) {
+      if (word.cy < group.contentTop) top = Math.min(group.contentTop, Math.max(top, word.bottom));
+      if (word.cy > group.contentBottom) bottom = Math.max(group.contentBottom, Math.min(bottom, word.top));
+    }
+  }
+  return box((left - page.left) / page.width, (top - page.top) / page.height,
+    (right - page.left) / page.width, (bottom - page.top) / page.height);
+}
+
+export function formulaRects(text, sheet) {
+  const page = sheet?.getBoundingClientRect?.();
+  if (!page?.width || !page.height || !text?.querySelectorAll) return [];
+  const glyphs = [];
+  for (const span of text.querySelectorAll('span[role=presentation]')) {
+    const value = span.textContent?.trim(), b = span.getBoundingClientRect?.();
+    if (!value || !b?.width || !b.height || b.right <= page.left || b.left >= page.right ||
+        b.bottom <= page.top || b.top >= page.bottom) continue;
+    glyphs.push({ value, math: mathPart(value), left: b.left, right: b.right, top: b.top,
+      bottom: b.bottom, cy: (b.top + b.bottom) / 2, em: b.height });
+  }
+
+  const groups = formulaGroups(formulaRuns(glyphs, page.width));
+  const prose = glyphs.filter(g => !g.math);
+  const out = [];
+  for (const group of groups) {
+    const value = group.terms.join(' ');
+    if (!/[\p{L}\p{N}]/u.test(value) || equationNumber.test(value)) continue;
+    if (group.terms.length === 1 && relation.test(value.at(-1))) continue;
+    if (!mathOperator.test(value) && !/[\p{L}\p{N})]\s*-\s*[\p{L}\p{N}(]|\([^)]*[\p{L}\p{N}][^)]*\)/u.test(value) &&
+        group.minEm > group.em * .82) continue;
+    const r = formulaBox(group, page, prose);
+    if (r && r.w >= .025 && r.h >= .008) out.push(r);
+    if (out.length === MAX_TARGETS) break;
+  }
+  return out;
 }
 // Keep separate charts on mixed raster/vector pages. A near-identical PDF
 // border around a raster is the same figure, not another attachment target.
