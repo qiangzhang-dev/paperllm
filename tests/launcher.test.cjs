@@ -14,7 +14,7 @@ const NODE = process.execPath;
 const LAUNCH = path.join(ROOT, 'launch.cjs');
 
 function startProcess(args) {
-  const child = spawn(NODE, [LAUNCH, ...args], {
+  const child = spawn(NODE, [LAUNCH, '--classic', ...args], {
     cwd: ROOT, env: process.env, windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
   });

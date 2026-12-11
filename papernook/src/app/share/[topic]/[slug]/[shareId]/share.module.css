@@ -1,0 +1,29 @@
+.permission {
+  color: var(--paper-muted);
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.disabledAction:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.canvas {
+  flex: 1;
+  overflow-y: auto;
+}
+
+.viewLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 0.72rem;
+  border: 1px solid var(--paper-line);
+  border-radius: 999px;
+  color: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  text-decoration: none;
+}

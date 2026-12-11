@@ -1,9 +1,14 @@
 data/
 papers/
+!papernook/src/app/api/v1/papers/
+!papernook/src/app/api/v1/offline/papers/
 ai-settings.json
 ai-credential*.json
 *.dpapi.json
 .paperdesk-runtime-*.json
+.paperdesk-native-build.guard
+.paperdesk-maintenance-*.guard
+paperdesk-backups/
 # Also protect loose copies of PaperDesk data outside the default library.
 paper.json
 annotations.json

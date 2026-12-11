@@ -5,7 +5,6 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const net = require('node:net');
 const { spawn } = require('node:child_process');
-const { createServer } = require('./server.cjs');
 
 const ROOT = path.resolve(__dirname);
 const DEFAULT_PORT = 3218;
@@ -38,6 +37,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     const arg = String(argv[i]);
     if (arg === '--stop' || arg === '-s') out.stop = true;
     else if (arg === '--worker') out.worker = true;
+    else if (arg === '--classic') out.classic = true;
     else if (arg === '--no-browser') out.noBrowser = true;
     else if (arg === '--data') {
       if (i + 1 >= argv.length) throw fail('--data 需要目录路径。');
@@ -59,6 +59,7 @@ function resolveOptions(parsed) {
     dataDir: canonical(dataValue),
     requestedPort: parsePort(portValue),
     noBrowser: Boolean(parsed.noBrowser),
+    native: process.platform === 'win32' && !parsed.classic,
   };
 }
 
@@ -201,7 +202,7 @@ function listen(server, port) {
   });
 }
 
-async function awaitOtherStarter(scope, deadlineMs = 3500) {
+async function awaitOtherStarter(scope, deadlineMs = scope.native ? 30000 : 3500) {
   const end = Date.now() + deadlineMs;
   do {
     const { value } = await readRuntime(scope);
@@ -250,8 +251,11 @@ async function start(scope, notify = () => {}) {
     throw fail('PaperDesk 正在启动，请稍候再试。');
   }
 
-  const server = createServer({ dataDir: scope.dataDir });
+  const server = scope.native ? require('./lib/papernook-native.cjs').createNativeServer(scope)
+    : require('./server.cjs').createServer({ dataDir: scope.dataDir });
   let ipc; let stopping = false; let actualPort = 0;
+  let stopped;
+  const lifetime = new Promise(resolve => { stopped = resolve; });
   const cleanup = async () => {
     if (ipc) {
       await new Promise(resolve => ipc.close(() => resolve())).catch(() => {});
@@ -269,15 +273,18 @@ async function start(scope, notify = () => {}) {
     timer.unref();
     await closed;
     clearTimeout(timer);
-    await Promise.allSettled([...(server.paperStore.writes?.values() || [])]);
-    await cleanup();
+    await Promise.allSettled([...(server.paperStore?.writes?.values() || [])]);
+    try { await server.closeDesk?.(); } finally { await cleanup(); stopped({reused:false,port:actualPort}); }
     process.exitCode = 0;
+    if (scope.native && scope.worker) setImmediate(() => process.exit(0));
   };
   process.once('SIGINT', () => void stop());
   process.once('SIGTERM', () => void stop());
   try {
-    await server.paperStore.ready();
+    await server.paperStore?.ready();
     actualPort = await listen(server, scope.requestedPort);
+    await server.prepareDesk?.(actualPort);
+    metadata.engine = scope.native ? 'papernook' : 'classic';
     metadata.port = actualPort;
     await writeRuntime(file, metadata);
     ipc = net.createServer(socket => {
@@ -294,7 +301,7 @@ async function start(scope, notify = () => {}) {
             command.dataDir !== scope.dataDir || Number(command.requestedPort) !== scope.requestedPort) {
           return reply({ ok: false, error: 'scope-mismatch' });
         }
-        if (command.type === 'status') return reply({ ok: true, status: 'running', port: actualPort, pid: process.pid });
+        if (command.type === 'status') return reply({ ok: true, status: 'running', port: actualPort, pid: process.pid, engine: metadata.engine });
         if (command.type === 'shutdown') {
           reply({ ok: true, status: 'stopping' });
           setTimeout(() => void stop(), 20);
@@ -312,9 +319,10 @@ async function start(scope, notify = () => {}) {
     console.log('PaperDesk 已启动：http://127.0.0.1:' + actualPort + '/');
     if (!scope.noBrowser) await browser('http://127.0.0.1:' + actualPort + '/');
     notify({ reused:false, port:actualPort });
-    return await new Promise(resolve => server.once('close', () => resolve({ reused: false, port: actualPort })));
+    return await lifetime;
   } catch (err) {
     try { if (server.listening) await new Promise(resolve => server.close(() => resolve())); } catch (_) {}
+    await server.closeDesk?.();
     await cleanup();
     if (err.code === 'EADDRINUSE') throw fail('端口 ' + scope.requestedPort + ' 已被其他服务占用；未抢占或停止该服务。');
     throw err;
@@ -354,7 +362,7 @@ async function stop(scope) {
 function help() {
   return [
     'PaperDesk 本地启动器',
-    '  node launch.cjs [--data DIR] [--port PORT] [--no-browser]',
+    '  node launch.cjs [--data DIR] [--port PORT] [--no-browser] [--classic]',
     '  node launch.cjs --stop [--data DIR] [--port PORT]',
     '默认端口 3218；--data/--port 也可用 PAPERDESK_DATA/PAPERDESK_PORT 设置。',
   ].join('\n');
@@ -368,18 +376,22 @@ async function main(argv = process.argv.slice(2)) {
     await stop(scope);
   } else if (parsed.worker) {
     scope.noBrowser = true;
+    scope.worker = true;
     const send = message => { if (process.connected && process.send) process.send(message, () => {}); };
-    try { await start(scope, result => send({type:'ready',...result})); }
+    let release;
+    try { release = require('./lib/papernook-native.cjs').runtimeGuards(scope); await start(scope, result => send({type:'ready',...result})); }
     catch (err) { send({type:'error',message:err.message}); throw err; }
+    finally { release?.(); }
   } else {
     let result;
     const current = await readRuntime(scope);
     const existing = current.value && await pingRuntime(scope, current.value);
-    if (existing) result = { reused:true, port:existing.port };
+    if (existing) result = { reused:true, port:existing.port, engine: existing.engine || 'classic' };
     else {
       // The public (double-click/CLI) command returns once the single hidden
       // worker confirms it owns BOTH the loopback HTTP port and the IPC socket.
-      const child = spawn(process.execPath, [__filename,'--worker','--no-browser','--port',
+      if (scope.native) await require('./lib/papernook-native.cjs').prepareNative();
+      const child = spawn(process.execPath, [__filename,'--worker','--no-browser', ...(scope.native ? [] : ['--classic']), '--port',
         String(scope.requestedPort),'--data',scope.dataDir], {
         cwd:ROOT, detached:true, windowsHide:true, stdio:['ignore','ignore','ignore','ipc'],
       });
@@ -393,7 +405,7 @@ async function main(argv = process.argv.slice(2)) {
           child.unref();
           if (err) reject(err); else resolve(value);
         };
-        const timer=setTimeout(()=>finish(fail('等待本地 PaperDesk 启动超时；未终止其他进程。')),15000);
+        const timer=setTimeout(()=>finish(fail('等待本地 PaperDesk 启动超时。')),scope.native ? 90000 : 15000);
         child.once('error',e=>finish(e));
         child.once('exit',code=>finish(fail('本地服务启动失败，退出码：'+code)));
         child.on('message',m=>{
@@ -404,7 +416,10 @@ async function main(argv = process.argv.slice(2)) {
     }
     const url='http://127.0.0.1:'+result.port+'/';
     console.log('PaperDesk '+(result.reused?'已在运行：':'已启动：')+url);
-    if (!scope.noBrowser) await browser(url);
+    if (!scope.noBrowser) {
+      const native = result.engine ? result.engine === 'papernook' : scope.native;
+      await browser(native ? require('./lib/papernook-native.cjs').localBrowserUrl(scope, result.port) : url);
+    }
   }
   return 0;
 }

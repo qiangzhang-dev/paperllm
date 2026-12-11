@@ -107,7 +107,7 @@ function dependencies(){
     nope();
   }
   return {snapshot,save:(url,key)=>creds.write(url,key),persistPolicy,stopOld,
-    startNew:()=>launch.main(['--no-browser','--data',scope.dataDir,'--port',String(MAIN)])};
+    startNew:()=>launch.main(['--classic','--no-browser','--data',scope.dataDir,'--port',String(MAIN)])};
 }
 function esc(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function page(title,content){return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>PaperDesk · '+esc(title)+'</title><style>body{font:16px/1.65 system-ui,sans-serif;color:#243332;background:#f6f5ed;margin:0}main{max-width:560px;background:#fffdf6;padding:30px;margin:7vh auto;border:1px solid #ddd;border-radius:14px}h1{font-size:24px}button,input[type=password]{font:inherit;padding:8px;margin:7px 0}input[type=password]{display:block;width:90%}code{overflow-wrap:anywhere}small{color:#516362}.warn{border-left:3px solid #a9531c;padding-left:12px}</style><main><small>PaperDesk · 本机一次性升级</small><h1>'+esc(title)+'</h1>'+content+'</main></html>';}

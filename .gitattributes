@@ -1,4 +1,5 @@
 * text=auto
+papernook/** text=auto eol=lf
 .githooks/* text eol=lf
 *.cmd text eol=crlf
 *.mjs text eol=lf
@@ -8,5 +9,6 @@
 *.ttf binary
 *.pfb binary
 *.wasm binary
+*.node binary
 # Preserve the formatting of the published ONNX Runtime bundles.
 public/vendor/onnxruntime/*.mjs -whitespace

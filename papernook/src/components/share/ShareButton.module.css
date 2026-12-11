@@ -1,0 +1,355 @@
+.trigger {
+  min-height: 44px;
+  padding: 0 0.85rem;
+  border: 1px solid rgba(49, 95, 76, 0.5);
+  border-radius: 8px;
+  color: inherit;
+  background: rgba(49, 95, 76, 0.08);
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.trigger:hover {
+  background: rgba(49, 95, 76, 0.14);
+}
+
+.dialog {
+  --share-surface: #faf9f5;
+  --share-panel: #ffffff;
+  --share-text: #242c27;
+  --share-muted: #657069;
+  --share-line: #dedfd9;
+  --share-accent: #315f4c;
+  --share-selected: #edf3ee;
+  white-space: normal;
+  width: min(560px, calc(100vw - 2rem));
+  max-height: min(820px, calc(100dvh - 2rem));
+  margin: auto;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--share-line);
+  border-radius: 16px;
+  color: var(--share-text);
+  background: var(--share-surface);
+  box-shadow: 0 24px 80px rgba(12, 16, 14, 0.3);
+}
+
+.dialog::backdrop {
+  background: rgba(13, 18, 15, 0.6);
+  backdrop-filter: blur(3px);
+}
+
+:global(html[data-theme="dark"]) .dialog {
+  --share-surface: #171c19;
+  --share-panel: #202723;
+  --share-text: #edf1ed;
+  --share-muted: #aab6ae;
+  --share-line: #39443d;
+  --share-accent: #a5d2b9;
+  --share-selected: #283c30;
+  color-scheme: dark;
+}
+
+.dialogInner {
+  max-height: inherit;
+  padding: clamp(1.2rem, 4vw, 2rem);
+  overflow-y: auto;
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-bottom: 1.25rem;
+  border-bottom: 1px solid var(--share-line);
+}
+
+.eyebrow {
+  margin: 0 0 0.35rem;
+  color: var(--share-accent);
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+}
+
+.header h2 {
+  margin: 0;
+  font-family: Georgia, "Times New Roman", serif;
+  font-size: clamp(1.7rem, 5vw, 2.15rem);
+  font-weight: 400;
+  letter-spacing: -0.025em;
+  line-height: 1.1;
+}
+
+.close {
+  width: 40px;
+  min-width: 40px;
+  height: 40px;
+  margin: -0.35rem -0.45rem 0 0;
+  border: 0;
+  border-radius: 8px;
+  color: var(--share-muted);
+  background: transparent;
+  font-size: 1.65rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.close:hover {
+  background: var(--share-selected);
+}
+
+.loading {
+  min-height: 150px;
+  padding: 1.5rem 0;
+  color: var(--share-muted);
+}
+
+.form {
+  margin-top: 1.4rem;
+}
+
+.modes {
+  display: grid;
+  min-width: 0;
+  gap: 0.45rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.modes legend,
+.optionsTitle,
+.activeShares h3 {
+  margin: 0 0 0.7rem;
+  padding: 0;
+  font-size: 0.79rem;
+  font-weight: 700;
+}
+
+.modes label {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.75rem 0.85rem;
+  border: 1px solid var(--share-line);
+  border-radius: 9px;
+  background: var(--share-panel);
+  cursor: pointer;
+}
+
+.modes label:has(input:checked) {
+  border-color: var(--share-accent);
+  background: var(--share-selected);
+}
+
+.modes input,
+.includeRow input,
+.chatRow input {
+  flex-shrink: 0;
+  width: 1rem;
+  height: 1rem;
+  margin: 0.12rem 0 0;
+  accent-color: var(--share-accent);
+}
+
+.modes label > span {
+  min-width: 0;
+}
+
+.modes strong,
+.includeRow strong,
+.chatRow strong,
+.activeShares strong {
+  display: block;
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
+.modes small,
+.includeRow small,
+.chatRow small,
+.activeShares small {
+  display: block;
+  margin-top: 0.2rem;
+  color: var(--share-muted);
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.permission {
+  margin: 0.8rem 0 0;
+  padding: 0.7rem 0.85rem;
+  border-left: 2px solid var(--share-accent);
+  color: var(--share-muted);
+  font-size: 0.77rem;
+  line-height: 1.45;
+}
+
+.optionsTitle {
+  margin-top: 1.4rem;
+}
+
+.includeRow,
+.chatRow {
+  display: grid;
+  grid-template-columns: 1rem minmax(0, 1fr);
+  gap: 0.75rem;
+  align-items: start;
+  cursor: pointer;
+}
+
+.includeRow {
+  padding: 0.7rem 0;
+}
+
+.chatList {
+  max-height: 210px;
+  margin: 0.25rem 0 0.6rem 1.75rem;
+  padding: 0 0.8rem;
+  overflow-y: auto;
+  border: 1px solid var(--share-line);
+  border-radius: 8px;
+  background: var(--share-panel);
+}
+
+.chatList > p {
+  margin: 0;
+  padding: 0.8rem 0;
+  color: var(--share-muted);
+  font-size: 0.8rem;
+}
+
+.chatRow {
+  padding: 0.7rem 0;
+}
+
+.chatRow + .chatRow {
+  border-top: 1px solid var(--share-line);
+}
+
+.create,
+.newLink {
+  min-height: 46px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  font: inherit;
+  font-size: 0.86rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.create {
+  width: 100%;
+  margin-top: 1.2rem;
+  color: #fff;
+  background: #315f4c;
+}
+
+.create:hover {
+  background: #264c3c;
+}
+
+.create:disabled,
+.shareActions button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.newLink {
+  margin-top: 1rem;
+  padding: 0 1rem;
+  border-color: var(--share-line);
+  color: var(--share-text);
+  background: var(--share-panel);
+}
+
+.newLink:hover,
+.shareActions button:hover:not(:disabled),
+.shareActions a:hover {
+  border-color: var(--share-accent);
+}
+
+.error {
+  margin: 0.75rem 0 0;
+  color: #c45249;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.activeShares {
+  margin-top: 1.4rem;
+}
+
+.activeShares ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--share-line);
+}
+
+.activeShares li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.9rem 0;
+  border-bottom: 1px solid var(--share-line);
+}
+
+.activeShares li > div:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.shareActions {
+  display: flex;
+  gap: 0.35rem;
+}
+
+.shareActions button,
+.shareActions a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 38px;
+  padding: 0 0.7rem;
+  border: 1px solid var(--share-line);
+  border-radius: 7px;
+  color: inherit;
+  background: var(--share-panel);
+  font: inherit;
+  font-size: 0.76rem;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.shareActions .revoke {
+  color: #b3443b;
+}
+
+.dialog :is(button, a, input):focus-visible {
+  outline: 2px solid var(--share-accent);
+  outline-offset: 2px;
+}
+
+@media (max-width: 520px) {
+  .activeShares li {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .shareActions {
+    width: 100%;
+  }
+
+  .shareActions button,
+  .shareActions a {
+    flex: 1;
+  }
+}
