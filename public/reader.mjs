@@ -2,7 +2,8 @@
 // the visible page, so resizing and drawing never change stored positions.
 import { getDocument, GlobalWorkerOptions, PasswordResponses, TextLayer, OPS } from './vendor/pdfjs/pdf.min.mjs';
 import { titleFromPdf } from './paper-title.mjs';
-import { imageRects, vectorRects, figureTargets, formulaRects, cropCanvas, pointInImage, captionKind } from './figure-capture.mjs';
+import { imageRects, vectorRects, figureTargets, cropCanvas, pointInImage, captionKind } from './figure-capture.mjs';
+import { FormulaDetector, pageTargets } from './formula-detection.mjs';
 const assets = new URL('./vendor/pdfjs/', import.meta.url);
 GlobalWorkerOptions.workerSrc = new URL('pdf.worker.min.mjs', assets).href;
 function loadPdf(url, extra = {}) {
@@ -90,7 +91,10 @@ export class PdfReader {
     this.searchToggle=button('查找文内文字（Ctrl+F）','find',()=>this._showFind(this.findBar.hidden));
     this.figureSelect=el('button','pd-r-button pd-r-figure-select','框图提问');this.figureSelect.type='button';this.figureSelect.title='框图提问';this.figureSelect.setAttribute('aria-label','框图提问');this.figureSelect.setAttribute('aria-pressed','false');
     this.figureSelect.addEventListener('click',()=>this.setAreaMode(!this.areaMode||this.areaPurpose!=='figure','figure'));
-    this.bar.append(pg,el('span','pd-r-sep'),zg,el('span','pd-r-spacer'),this.searchToggle,this.figureSelect);
+    this.formulaStatus=el('span','pd-r-formula-status','定位公式中…');this.formulaStatus.hidden=true;
+    this.formulaRetry=el('button','pd-r-button pd-r-formula-retry','重试公式检测');this.formulaRetry.type='button';this.formulaRetry.hidden=true;
+    this.formulaRetry.onclick=()=>{const s=this.current;if(s){s.formulaError=false;void this._scanFormulas(s);}};
+    this.bar.append(pg,el('span','pd-r-sep'),zg,el('span','pd-r-spacer'),this.formulaStatus,this.formulaRetry,this.searchToggle,this.figureSelect);
     this.findBar=el('form','pd-r-find');this.findBar.hidden=true;
     this.findInput=el('input','pd-r-find-input');this.findInput.type='search';this.findInput.autocomplete='off';this.findInput.placeholder='搜索整篇论文…';this.findInput.setAttribute('aria-label','文内搜索');
     this.findCount=el('output','pd-r-find-count');this.findCount.setAttribute('aria-live','polite');
@@ -167,7 +171,8 @@ export class PdfReader {
   close(){
     const s=this.current;this.current=null;this._dropPassword();cancelAnimationFrame(this.raf);this.raf=null;
     clearTimeout(this.findTimer);this.findVersion++;this.query='';this.hitPages=[];this.hitIndex=-1;this.findBar.hidden=true;this.findInput.value='';this.searchToggle.setAttribute('aria-expanded','false');
-    if(s){for(const slot of s.mounted)this._dispose(slot);if(s.loader)s.loader.destroy().catch(()=>{});}
+    this.formulaStatus.hidden=this.formulaRetry.hidden=true;
+    if(s){s.formulaRender?.cancel();s.detector?.close();for(const slot of s.mounted)this._dispose(slot);if(s.loader)s.loader.destroy().catch(()=>{});}
     this.clearSelection();this.setAreaMode(false);this.num=0;this.zoom='fit';this.annotations=[];this.sheets.replaceChildren();this.empty.hidden=false;this.empty.textContent='打开一篇 PDF，开始阅读。';
     this.scroller.scrollTo(0,0);this._controls();
   }
@@ -213,13 +218,14 @@ export class PdfReader {
     this._page(best);const wanted=[];for(let n=Math.max(1,first-1);n<=Math.min(this.pageCount,last+1);n++)wanted.push(s.slots[n-1]);
     wanted.sort((a,b)=>Number(b.n===best)-Number(a.n===best)||Number(b.n>=first&&b.n<=last)-Number(a.n>=first&&a.n<=last)||Math.abs(a.n-best)-Math.abs(b.n-best));
     const keep=new Set(wanted);for(const slot of s.mounted)if(!keep.has(slot)){this._dispose(slot);s.mounted.delete(slot);}
-    s.wanted=wanted;this._pump(s);
+    s.wanted=wanted;this._pump(s);void this._scanFormulas(s);
   }
   _dispose(slot){
     slot.ver++;slot.rtask?.cancel();slot.textTask?.cancel();slot.rtask=slot.textTask=null;
     if(this.hoverButton?.parentElement===slot.figures)this._hover(null);
     slot.canvas=slot.text=slot.marks=slot.draft=slot.search=slot.figures=null;slot.figureRects=[];slot.figureKinds=[];slot.state='blank';
     slot.sheet.replaceChildren(slot.ph);slot.ph.textContent='第 '+slot.n+' 页';slot.sheet.removeAttribute('data-ready');
+    delete slot.sheet.dataset.formulas;
   }
   _pump(s){
     if(this.current!==s)return;
@@ -252,45 +258,75 @@ export class PdfReader {
     const hasCaptionHint=!!content?.items.some(i=>captionKind(i.str)||/^\s*(fig(?:ure)?\.?|table|图|表)\s*$/i.test(i.str||''));
     const task=slot.rtask=p.render({canvasContext:canvas.getContext('2d',{alpha:false}),viewport:v,transform:[canvas.width/v.width,0,0,canvas.height/v.height,0,0],background:'#ffffff',recordImages:!cached,recordOperations:!cached});
     await task.promise;if(!live())return;slot.rtask=null;slot.sheet.dataset.ready='canvas';
-    // PDF.js caches imageCoordinates on the page after the first
-    // recordImages render; use that cache after zoom/resize re-renders too.
-    const images=cached||imageRects(p.imageCoordinates);
-    // Embedded images can be hit immediately. Vector figures and formulas are
-    // resolved after the text layer supplies captions and positioned glyphs.
-    this._figures(slot, images);
+    // Cached chart bounds are page-relative and include both raster and vector figures.
+    let figures=cached||imageRects(p.imageCoordinates);
+    this._figures(slot,pageTargets(figures,slot.formulas));
     try {
       const t=slot.textTask=new TextLayer({textContentSource:content||p.streamTextContent(),container:text,viewport:v});
       await t.render();if(!live())return;slot.textTask=null;this._drawSearch(slot);
-      const formulas=formulaRects(text,slot.sheet).map(rect=>({rect,kind:'formula'}));
-      let targets=images.map(rect=>({rect,kind:'figure'}));
-      if(p.recordedBBoxes){try{
+      if(!cached&&p.recordedBBoxes){try{
           const caps=figureCaptions(text,slot.sheet,content?.items);
           const list=await p.getOperatorList();if(!live())return;
           const vectors=vectorRects(p.recordedBBoxes,list,caps,OPS);
-          if(vectors.length||(!hasCaptionHint&&images.length===0))targets=figureTargets(images,vectors).map(rect=>({rect,kind:'figure'}));
+          if(vectors.length||(!hasCaptionHint&&figures.length===0))figures=figureTargets(figures,vectors);
       }catch{/* unsupported operator metadata: manual 框图提问 remains available */}}
-      // A formula embedded inside a raster/vector chart is already covered
-      // by the chart target; avoid stacking a tiny equation button on top of
-      // the larger figure and keep the hit target unambiguous.
-      const formulaOnly=formulas.filter(f=>!targets.some(t=>{
-        const a=f.rect,b=t.rect,ix=Math.max(0,Math.min(a.x+a.w,b.x+b.w)-Math.max(a.x,b.x)),iy=Math.max(0,Math.min(a.y+a.h,b.y+b.h)-Math.max(a.y,b.y));
-        return ix*iy>=a.w*a.h*.65;
-      }));
-      this._figures(slot,[...targets,...formulaOnly]);
-      if(live()){slot.figureCache=images;slot.sheet.dataset.ready='true';}
     }catch(e){if(!live())return;text.replaceChildren();this._status('第 '+slot.n+' 页文字层不可用；仍可阅读原页和框选批注。');}
-    if(live())slot.state='ready';
+    if(!live())return;
+    slot.figureCache=figures;
+    this._figures(slot,pageTargets(figures,slot.formulas));
+    slot.sheet.dataset.ready='true';slot.state='ready';
+    if(slot.formulas)slot.sheet.dataset.formulas='ready';
+    void this._scanFormulas(s);
   }
-  _figures(slot, rects){
+  async _scanFormulas(s) {
+    if (this.current !== s) return;
+    this.formulaStatus.hidden = !!s.formulaError || !!s.slots[this.num-1]?.formulas;
+    this.formulaRetry.hidden = !s.formulaError;
+    if (s.formulaBusy || s.formulaError) return;
+    const slot = s.wanted.find(page => !page.formulas && page.state !== 'failed');
+    if (slot?.state !== 'ready') return;
+    s.formulaBusy = true;
+    try {
+      // A fixed-size PDF render makes small scripts independent of display zoom
+      // and device pixel ratio. Only one extra page canvas is live at a time.
+      const page = await s.doc.getPage(slot.n);
+      if (this.current !== s) return;
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: Math.min(1152 / base.width, 2304 / base.height) });
+      const canvas = new OffscreenCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+      const task = s.formulaRender = page.render({ canvasContext: canvas.getContext('2d', { alpha: false }),
+        viewport, transform: [canvas.width / viewport.width, 0, 0, canvas.height / viewport.height, 0, 0], background: '#fff' });
+      await task.promise;
+      s.formulaRender = null;
+      if (this.current !== s) return;
+      s.detector ??= new FormulaDetector();
+      slot.formulas = await s.detector.detect(canvas.transferToImageBitmap());
+      if (this.current === s && slot.state === 'ready') {
+        this._figures(slot, pageTargets(slot.figureCache, slot.formulas));
+        slot.sheet.dataset.formulas = 'ready';
+      }
+    } catch (e) {
+      if (this.current === s) {
+        s.detector?.close();s.detector = null;s.formulaError = true;
+        this._status('公式检测暂不可用，可手动框选或重试。' + err(e));
+      }
+    } finally {
+      s.formulaBusy = false;s.formulaRender = null;
+      if (this.current === s) void this._scanFormulas(s);
+    }
+  }
+  _figures(slot, targets){
     if(!slot?.figures)return;
+    if(this.hoverButton?.parentElement===slot.figures)this._hover(null);
+    const focusIndex=Array.prototype.indexOf.call(slot.figures.children,document.activeElement);
     slot.figures.replaceChildren();
-    const targets=(Array.isArray(rects)?rects:[]).map(v=>v?.rect?{rect:v.rect,kind:v.kind==='formula'?'formula':'figure'}:{rect:v,kind:'figure'}).filter(v=>v.rect);
     slot.figureRects=targets.map(v=>v.rect);slot.figureKinds=targets.map(v=>v.kind);
     for(const [index,r] of slot.figureRects.entries()){
       const kind=slot.figureKinds[index],label=kind==='formula'?'公式':'图像';
       const b=el('button','pd-r-figure'); b.type='button';b.dataset.kind=kind;b.dataset.hint=kind==='formula'?'点公式预览':'点图提问'; b.setAttribute('aria-label','准备分析第 '+slot.n+' 页'+label+' '+(index+1));
       showRect(b,r); b.addEventListener('click',e=>{if(!e.detail&&!this.areaMode&&slot.figures?.contains(b))this._activateFigure(slot,index);});slot.figures.append(b);
     }
+    if(focusIndex>=0)slot.figures.children[focusIndex]?.focus({preventScroll:true});
   }
   // An offscreen/partially drawn canvas cannot supply a faithful crop.
   captureFigure(selection){

@@ -1,0 +1,9 @@
+PaperDesk uses the WebAssembly backend from Microsoft's onnxruntime-web 1.22.0.
+The three dist files are unmodified from the npm release:
+https://registry.npmjs.org/onnxruntime-web/-/onnxruntime-web-1.22.0.tgz
+
+Release integrity (SHA-512, base64)
+Ud/+EBo6mhuaQWt/OjaOk0iNWjXqJoeeMFr6xQEERZdIZH2OWpGzuujz7lfuOBjUa6TEE/sc4nb7Da5dNL34fg==
+
+LICENSE and ThirdPartyNotices.txt accompany the upstream v1.22.0 release.
+https://github.com/microsoft/onnxruntime/tree/v1.22.0

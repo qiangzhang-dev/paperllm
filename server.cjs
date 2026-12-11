@@ -8,6 +8,7 @@ const { MAX_HTML_BYTES, normalizePaperLink, parsePaperHtml } = require('./lib/pa
 const path = require('node:path');
 const { URL } = require('node:url');
 const { createStore, httpError } = require('./lib/store.cjs');
+const { createFormulaModel, MODEL_ROUTE, SIZE: FORMULA_MODEL_SIZE } = require('./lib/formula-model.cjs');
 
 const MAX_JSON = 8 * 1024 * 1024;
 const MAX_PDF = 250 * 1024 * 1024;
@@ -242,6 +243,7 @@ function createServer(options = {}) {
   const publicDir = options.publicDir || path.join(ROOT, 'public');
   const aiModule = options.ai ?? require('./lib/ai.cjs');
   const serveStatic = makeStaticHandler(publicDir);
+  const formulaModel = createFormulaModel(store.dataDir || options.dataDir || path.join(ROOT, 'data'));
   const server = http.createServer(async (req, res) => {
     try {
       res.setHeader('x-content-type-options', 'nosniff');
@@ -255,6 +257,13 @@ function createServer(options = {}) {
       let pathname;
       try { pathname = decodeURIComponent(url.pathname); } catch (_) { throw httpError(400, 'Invalid URL encoding'); }
       if (pathname === '/api/health' && req.method === 'GET') return sendJson(res, 200, { ok: true, service: 'paperdesk' });
+      if (pathname === MODEL_ROUTE && (req.method === 'GET' || req.method === 'HEAD')) {
+        const file = await formulaModel();
+        res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': FORMULA_MODEL_SIZE,
+          'cache-control': 'private, max-age=31536000, immutable' });
+        if (req.method === 'HEAD') return res.end();
+        return pipeFile(file, res);
+      }
       if (pathname.startsWith('/api/')) {
         const requestType = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
         const isTextUpload = pathname === '/api/papers/text' && ['text/plain', 'text/markdown', 'application/octet-stream'].includes(requestType);

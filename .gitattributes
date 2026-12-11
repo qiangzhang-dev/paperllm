@@ -8,3 +8,5 @@
 *.ttf binary
 *.pfb binary
 *.wasm binary
+# Preserve the formatting of the published ONNX Runtime bundles.
+public/vendor/onnxruntime/*.mjs -whitespace
