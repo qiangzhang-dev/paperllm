@@ -123,21 +123,27 @@ test('inline formulas stop at intervening prose and do not expose a dangling equ
   assert.ok((rects[0].x + rects[0].w) * 800 < 188 && rects[1].x * 800 > 259);
 });
 
-test('inline crops use neighboring text baselines when a TeX delimiter has an offset text box', async () => {
-  const operands = [['K', 131, 514, 10, 15], ['= max', 148, 514, 43, 15],
-    ['2,', 198, 514, 12, 15], ['arg max', 212, 514, 57, 15], ['i', 252, 527, 4, 10],
-    ['x + 1', 270, 514, 57, 15]];
-  const rows = [
-    ['The preceding line of prose.', 96, 495, 300, 15], ['set as', 96, 514, 32, 15],
-    ...operands, ['\u0000', 191, 502, 10, 15], ['\u0001', 327, 502, 10, 15],
-    ['to ensure', 338, 514, 65, 15], ['clear separation.', 96, 540, 260, 15],
-  ];
-  const rects = await detectFormulas(rows);
-  assert.equal(rects.length, 1);
-  const [r] = rects;
-  assert.ok(operands.every(op => encloses(r, op)));
-  assert.ok(r.y * 1000 >= 510 && (r.y + r.h) * 1000 <= 540);
-  assert.ok(r.x * 800 >= 128 && (r.x + r.w) * 800 <= 338.001);
+test('a split function argument and its scripts share one inline target across text-layer font metrics', async () => {
+  const { pointInImage } = await import('../public/figure-capture.mjs');
+  // PDF.js emits the function, its limit, the variable name and its subscript
+  // separately. Different browser fonts give the same function different widths.
+  for (const [fn, width, argument] of [['(arg max', 56, 'gap'], ['(arg max', 60, 'gap'], ['(arg min', 56, 'loss']]) {
+    const operands = [['K', 131, 514, 10, 15], ['= max', 148, 514, 43, 15], ['2,', 198, 514, 12, 15],
+      [fn, 212, 514, width, 15], ['i', 252, 527, 4, 10], [argument, 270, 514, 23, 15],
+      ['i', 293, 521, 3, 11], [') + 1', 298, 514, 30, 15]];
+    const rows = [
+      ['The preceding line of prose.', 96, 495, 300, 15], ['set as', 96, 514, 32, 15],
+      ...operands, ['\u0000', 191, 502, 10, 15], ['\u0001', 327, 502, 10, 15],
+      ['to ensure', 338, 514, 65, 15], ['clear separation.', 96, 540, 260, 15],
+    ];
+    const rects = await detectFormulas(rows);
+    assert.equal(rects.length, 1, fn + ' ' + argument + ', width ' + width);
+    const [r] = rects;
+    assert.ok(operands.every(op => encloses(r, op)));
+    assert.ok(pointInImage(r, 334 / 800, 520 / 1000), 'painted closing delimiter');
+    assert.ok(r.y * 1000 >= 510 && (r.y + r.h) * 1000 <= 540);
+    assert.ok(r.x * 800 >= 128 && (r.x + r.w) * 800 <= 338.001);
+  }
 });
 
 const ops={stroke:20,fill:22,clip:29,constructPath:91,rawFillPath:94,beginAnnotation:80,endAnnotation:81};

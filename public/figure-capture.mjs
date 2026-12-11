@@ -80,11 +80,13 @@ function formulaRuns(glyphs, pageWidth) {
     let run;
     for (const [i, glyph] of row.entries()) {
       const prev = row[i - 1], next = row[i + 1];
-      // A separately typeset identifier such as "loss" can be the operand of
-      // an adjacent relation even if its font looks just like a prose word.
-      const namedOperand = /^\p{L}+$/u.test(glyph.value) && !proseWord.test(glyph.value) &&
-        ((next && next.left - glyph.right < glyph.em && relation.test(next.value[0])) ||
-         (prev && glyph.left - prev.right < glyph.em && relation.test(prev.value.at(-1))));
+      // PDF.js can put "(arg max", "gap", and the subscript on separate spans.
+      // Join a function to its named argument on the baseline, even if the
+      // subscript is too far away to connect the two by geometry.
+      const beforeRelation = next && next.left - glyph.right < glyph.em && relation.test(next.value[0]);
+      const afterOperator = prev && glyph.left - prev.right < glyph.em &&
+        (relation.test(prev.value.at(-1)) || (prev.math && mathFunction.test(prev.value.match(/\p{L}+$/u)?.[0] || '')));
+      const namedOperand = (beforeRelation || afterOperator) && /^\p{L}+$/u.test(glyph.value) && !proseWord.test(glyph.value);
       if (!glyph.math && !namedOperand) {
         if (run && glyph.left - run.right < glyph.em * .7) run.inline = true;
         run = null;
